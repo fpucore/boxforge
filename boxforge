@@ -10,17 +10,17 @@ source /usr/local/lib/h-linux-env.hash
 #                                                                              #
 # Project: GNU Operating System / H-Linux                                      #
 # Component: BoxForge                                                          #
-# Version: 4.8.0                                                               #
+# Version: 4.8.1                                                               #
 ################################################################################
 
 # BoxForge - NLP / AUR / Flatpak / Snap package utility
-# Version 4.8.0
+# Version 4.8.1
 
 set -eu
 
 BOXFORGE_NAME="BoxForge"
-BOXFORGE_VERSION="4.8.0"
-BUILD_ID="6"
+BOXFORGE_VERSION="4.8.1"
+BUILD_ID="1"
 STATUS="unstable"
 PREFIX="/usr/bin"
 BACKEND="$PREFIX/nlp-bin"
@@ -40,6 +40,21 @@ info() {
 
 require_snap() {
     command -v snap >/dev/null 2>&1 || error "Snap is not installed."
+}
+
+# Speed patch [v1.0]
+mask_rebuild_detector() {
+    local hook_dir="/etc/pacman.d/hooks"
+    local hook_file="${hook_dir}/rebuild-detector.hook"
+
+    # Only exe if upstream rebuild-detector hook exists on disk
+    if [ -f "/usr/share/libalpm/hooks/rebuild-detector.hook" ]; then
+        if [ "$(readlink "$hook_file" 2>/dev/null || true)" != "/dev/null" ]; then
+            info "Applying Speed patch..."
+            elevate newdir-dev "$hook_dir"
+            elevate ln -sf /dev/null "$hook_file"
+        fi
+    fi
 }
 
 # -----------------------------------------------------------------------------
@@ -199,6 +214,7 @@ process_dsigned_cache() {
 update_all() {
     info "Requesting elevated privileges..."
     elevate true
+    mask_rebuild_detector
     
     info "[UNIFIED UPDATE] Updating NLP packages..."
     prepare_dsigned_cache "$NLP_CACHE_DIR" "NLP"
@@ -298,6 +314,7 @@ case "$1" in
         [ -z "${2:-}" ] && error "Specify a package to install."
         info "Requesting elevated privileges..."
         elevate true
+        mask_rebuild_detector    
 
         info "Downloading $2..."
         nlp -Sw "$2" --noconfirm
@@ -316,6 +333,7 @@ case "$1" in
         [ ! -f "$2" ] && error "Package file '$2' not found."
         verify_dsigned "$2"
         info "Installing verified package $2..."
+        mask_rebuild_detector
         nlp -U "$2"
         info "[NLP] Executing NLP cache sync..."
         $HOME/.sync-nlp-cache.hash
@@ -324,12 +342,14 @@ case "$1" in
     remove)
         [ -z "${2:-}" ] && error "Specify a package to remove."
         info "Removing $2..."
+        mask_rebuild_detector
         nlp -Rns "$2"
         ;;
 
     update)
         info "Requesting elevated privileges..."
         elevate true
+        mask_rebuild_detector
         
         info "Preparing system updates..."
         prepare_dsigned_cache "$NLP_CACHE_DIR" "NLP"
@@ -388,6 +408,7 @@ case "$1" in
         [ -z "${2:-}" ] && error "Specify an AUR package to install."
         info "Requesting elevated privileges..."
         elevate true
+        mask_rebuild_detector
 
         info "[AUR] Downloading and building $2..."
         nlp-aur-bin -Sw "$2" --noconfirm
@@ -404,6 +425,7 @@ case "$1" in
     update-aur)
         info "Requesting elevated privileges..."
         elevate true
+        mask_rebuild_detector
         
         info "[AUR] Preparing AUR updates..."
         prepare_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
