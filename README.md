@@ -6,14 +6,14 @@
 │ | __ ) / _ \ \ \/ /|  ___/ _ \|  _ \ / ___| ____|                      │
 │ |  _ \| | | | \  / | |_ | | | | |_) | |  _|  _|                        │
 │ | |_) | |_| | /  \ |  _|| |_| |  _ <| |_| | |___                       │
-│ |____/ \___/_/_/\_\|_|   \___/|_| \_\\____|_____|  v4.8.1              │
-│     [Unified Multi-Backend Package Manager & Zero-Trust Core]          │
+│ |____/ \___/_/_/\_\|_|   \___/|_| \_\\____|_____|  v4.8.2              │
+│     [Unified Multi-Backend Package Manager & Zero Trust Core]          │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 **BoxForge** is a unified package management utility for **GNU Operating System / H-Linux** that 
 provides a consistent command-line interface for managing packages across multiple ecosystems, 
-complete with zero-trust local integrity signing and verification.
+complete with zero trust local integrity signing and verification.
 
 ---
 
@@ -25,6 +25,7 @@ complete with zero-trust local integrity signing and verification.
 -   `NLP`
 -   `nlp-bin`
 -   `nlp-aur-bin`
+-   `rsync`
 
 ---
 
@@ -49,7 +50,7 @@ complete with zero-trust local integrity signing and verification.
 > goto boxforge
 ```
 
-### Staging:
+### [Step 1] Staging:
 
 ```bash
 > newdir "$HOME/.hwm"
@@ -59,7 +60,7 @@ complete with zero-trust local integrity signing and verification.
 > make-executable "$HOME/.hwm/boxforge"
 ```
 
-### Installing (with ScriptForge):
+### [Step 2] Installing (with ScriptForge):
 
 ```bash
 > scriptforge
@@ -68,7 +69,7 @@ complete with zero-trust local integrity signing and verification.
 ~/.hwm/boxforge
 ```
 
-### Verify the installation:
+### [Step 3] Verify the installation:
 
 ```bash
 > boxforge --version
@@ -135,6 +136,7 @@ Prompts:
 -   Backend detection
 -   Modular function
 -   BXF package archive support
+-   Localized compression transition
 -   ~~Cryptographic package signing~~ ✅ Done
 
 ---
