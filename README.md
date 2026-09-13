@@ -25,6 +25,7 @@ complete with zero trust local integrity signing and verification.
 -   `NLP`
 -   `nlp-bin`
 -   `nlp-aur-bin`
+-   `sh2c`
 -   `rsync`
 
 ---
@@ -60,19 +61,26 @@ complete with zero trust local integrity signing and verification.
 > make-executable "$HOME/.hwm/boxforge"
 ```
 
-### [Step 2] Installing (with ScriptForge):
+### [Step 2] Installation:
 
 ```bash
-> scriptforge
-
-[ScriptForge] Enter the full path to the directory containing the script(s) (e.g., /home/user/scripts):
-~/.hwm/boxforge
+> elevate ln -s "$HOME/.hwm/boxforge" /usr/bin/boxforge
 ```
 
-### [Step 3] Verify the installation:
+### [Step 3] Verification:
 
 ```bash
 > boxforge --version
+BoxForge - NLP / AUR / Flatpak / Snap package utility
+Version: 4.8.2 - Build 3 stable
+Backend: /usr/bin/nlp-bin, /usr/bin/nlp-aur-bin
+
+- Zero Trust deployment.
+- Support for .dsigned SHA-256 package signing and verification.
+- Support for x86_64_v3 and v4 repositories.
+
+Licensed under the MIT License.
+Copyright (c) 2026 Harmonious Platform Systems. All rights reserved.
 ```
 
 ---

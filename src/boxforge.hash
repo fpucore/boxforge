@@ -1,0 +1,566 @@
+#!/bin/hash
+source /usr/local/lib/h-linux-env.hash
+
+################################################################################
+# BoxForge - Unified Package Utility                                           #
+# Copyright (c) 2026 Harmonious Platform Systems                               #
+#                                                                              #
+# Released under the MIT License.                                              #
+# See the LICENSE file in the project root for the full license text.          #
+#                                                                              #
+# Project: GNU Operating System / H-Linux                                      #
+# Component: BoxForge                                                          #
+# Version: 4.8.2                                                               #
+################################################################################
+
+# BoxForge - NLP / AUR / Flatpak / Snap package utility
+# Version 4.8.2
+
+set -eu
+
+BOXFORGE_NAME="BoxForge"
+BOXFORGE_VERSION="4.8.2"
+BUILD_ID="3"
+STATUS="stable"
+PREFIX="/usr/bin"
+BACKEND="$PREFIX/nlp-bin"
+BACKEND_SUPP="$PREFIX/nlp-aur-bin"
+NLP_CACHE_DIR="/var/cache/pacman/pkg"
+AUR_CACHE_DIR="$HOME/.cache/yay"
+LICENSE="MIT License"
+
+error() {
+    echo "[$BOXFORGE_NAME] Error: $*" >&2
+    exit 1
+}
+
+info() {
+    echo "[$BOXFORGE_NAME] $*"
+}
+
+require_snap() {
+    command -v snap >/dev/null 2>&1 || error "Snap is not installed."
+}
+
+# Speed patch [v1.0]
+mask_rebuild_detector() {
+    local hook_dir="/etc/pacman.d/hooks"
+    local hook_file="${hook_dir}/rebuild-detector.hook"
+
+    # Only exe if upstream rebuild-detector hook exists on disk
+    if [ -f "/usr/share/libalpm/hooks/rebuild-detector.hook" ]; then
+        if [ "$(readlink "$hook_file" 2>/dev/null || true)" != "/dev/null" ]; then
+            info "Applying Speed patch..."
+            elevate newdir-dev "$hook_dir"
+            elevate ln -sf /dev/null "$hook_file"
+        fi
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# .dsigned Security & Integrity Functions
+# -----------------------------------------------------------------------------
+
+verify_dsigned() {
+    local pkg_path="$1"
+    local quiet_mode="${2:-}"
+    local sig_file="${pkg_path}.dsigned"
+
+    if [ ! -f "$sig_file" ]; then
+        error "Signature verification failed: Missing companion '$sig_file'."
+    fi
+
+    if [ "$quiet_mode" != "quiet" ]; then
+        info "[.dsigned] Verifying SHA-256 integrity for $(basename "$pkg_path")..."
+    fi
+
+    local expected_hash actual_hash
+    expected_hash=$(awk '{print $1}' "$sig_file" | head -n 1)
+    actual_hash=$(sha256sum "$pkg_path" | awk '{print $1}')
+
+    if [ "$expected_hash" != "$actual_hash" ]; then
+        error "[.dsigned] Checksum mismatch! Package may be corrupted or tampered with: $pkg_path"
+    fi
+
+    if [ "$quiet_mode" != "quiet" ]; then
+        info "[.dsigned] Integrity verified successfully."
+    fi
+}
+
+sign_dsigned() {
+    local pkg_path="$1"
+    local quiet_mode="${2:-}"
+    
+    if [ ! -f "$pkg_path" ]; then
+        error "Target package not found: $pkg_path"
+    fi
+
+    local sig_file="${pkg_path}.dsigned"
+    
+    if [ "$quiet_mode" != "quiet" ]; then
+        info "[.dsigned] Signing package $(basename "$pkg_path")..."
+    fi
+    
+    elevate bash -c "sha256sum \"$pkg_path\" > \"$sig_file\""
+    
+    if [ "$quiet_mode" != "quiet" ]; then
+        info "[.dsigned] Signature created: $sig_file"
+    fi
+}
+
+clean_dsigned_cache() {
+    info "[.dsigned] Cleaning orphaned signature files from cache directories..."
+    local cache_dir="$NLP_CACHE_DIR"
+    if [ -d "$cache_dir" ]; then
+        for sig in "$cache_dir"/*.dsigned; do
+            [ -e "$sig" ] || continue
+            local pkg="${sig%.dsigned}"
+            if [ ! -f "$pkg" ]; then
+                elevate rm -f -- "$sig"
+                info "[.dsigned] Removed orphaned signature: $(basename "$sig")"
+            fi
+        done
+    fi
+    local aur_cache_dir="$AUR_CACHE_DIR"
+    if [ -d "$aur_cache_dir" ]; then
+        for sig in "$aur_cache_dir"/*/*.dsigned; do
+            [ -e "$sig" ] || continue
+            local pkg="${sig%.dsigned}"
+            if [ ! -f "$pkg" ]; then
+                elevate rm -f -- "$sig"
+                info "[.dsigned] Removed orphaned AUR signature: $(basename "$sig")"
+            fi
+        done
+    fi
+    info "[.dsigned] Cache cleanup complete."
+}
+
+prepare_dsigned_cache() {
+    local cache_dir="$1"
+    local label="${2:-NLP}"
+    local layout="${3:-flat}"
+    local removed=0
+    [ -d "$cache_dir" ] || return 0
+    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+    info "[.dsigned] Checking $label cache for unsigned packages..."
+
+    if [ "$layout" = "nested" ]; then
+        # AUR packages live one directory below the AUR cache root.
+        for pkg in "$cache_dir"/*/*.pkg.tar.zst; do
+            [ -f "$pkg" ] || continue
+            if [ ! -f "${pkg}.dsigned" ]; then
+                info "[.dsigned] Unsigned cached package found: $(basename "$pkg")"
+                info "[.dsigned] Removing it so a fresh copy can be downloaded..."
+                elevate rm -f -- "$pkg"
+                removed=$((removed + 1))
+            fi
+        done
+    else
+        # NLP/pacman packages are stored directly in the cache root.
+        # Do NOT use recursive find here: pacman may leave private temporary
+        # download directories in the cache, which are not readable by users.
+        for pkg in "$cache_dir"/*.pkg.tar.zst; do
+            [ -f "$pkg" ] || continue
+            if [ ! -f "${pkg}.dsigned" ]; then
+                info "[.dsigned] Unsigned cached package found: $(basename "$pkg")"
+                info "[.dsigned] Removing it so a fresh copy can be downloaded..."
+                elevate rm -f -- "$pkg"
+                removed=$((removed + 1))
+            fi
+        done
+    fi
+
+    if [ "$removed" -gt 0 ]; then
+        info "[.dsigned] Removed $removed unsigned $label cached package(s)."
+    else
+        info "[.dsigned] No unsigned $label cached packages found."
+    fi
+}
+
+process_dsigned_cache() {
+    local cache_dir="$1"
+    local label="${2:-NLP}"
+    local layout="${3:-flat}"
+    local found=0
+    [ -d "$cache_dir" ] || return 0
+    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+    info "[.dsigned] Signing and verifying $label packages..."
+
+    if [ "$layout" = "nested" ]; then
+        for pkg in "$cache_dir"/*/*.pkg.tar.zst; do
+            [ -f "$pkg" ] || continue
+            found=1
+            [ -f "${pkg}.dsigned" ] || sign_dsigned "$pkg" "quiet"
+            verify_dsigned "$pkg" "quiet"
+        done
+    else
+        for pkg in "$cache_dir"/*.pkg.tar.zst; do
+            [ -f "$pkg" ] || continue
+            found=1
+            [ -f "${pkg}.dsigned" ] || sign_dsigned "$pkg" "quiet"
+            verify_dsigned "$pkg" "quiet"
+        done
+    fi
+
+    if [ "$found" -eq 0 ]; then
+        info "[.dsigned] No $label packages found in cache."
+    else
+        info "[.dsigned] All $label cache packages verified successfully."
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Unified Update Engine
+# -----------------------------------------------------------------------------
+
+update_all() {
+    info "Requesting elevated privileges..."
+    elevate true
+    mask_rebuild_detector
+
+    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+    info "[UNIFIED UPDATE] Updating NLP packages..."
+    prepare_dsigned_cache "$NLP_CACHE_DIR" "NLP"
+    nlp -Syuw --noconfirm
+    process_dsigned_cache "$NLP_CACHE_DIR" "NLP"
+    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+    info "Installing verified updates..."
+    nlp -Su --noconfirm
+    
+    if command -v nlp-aur-bin >/dev/null 2>&1; then
+        info "[UNIFIED UPDATE] Updating AUR packages..."
+        prepare_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
+        nlp-aur-bin -Suaw --noconfirm
+        process_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
+        nlp-aur-bin -Sua --noconfirm
+    else
+        info "[UNIFIED UPDATE] Skipping AUR (nlp-aur-bin not installed)."
+    fi
+    
+    if command -v flatpak >/dev/null 2>&1; then
+        info "[UNIFIED UPDATE] Updating Flatpak packages..."
+        flatpak update -y
+    else
+        info "[UNIFIED UPDATE] Skipping Flatpak (not installed)."
+    fi
+    
+    if command -v snap >/dev/null 2>&1; then
+        info "[UNIFIED UPDATE] Updating Snap packages..."
+        elevate snap refresh
+    else
+        info "[UNIFIED UPDATE] Skipping Snap (not installed)."
+    fi
+    
+    clean_dsigned_cache
+    info "[UNIFIED UPDATE] Unified update completed."
+}
+
+show_help() {
+cat <<EOF
+$BOXFORGE_NAME - NLP / AUR / Flatpak / Snap package utility
+
+Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS
+Backend: $BACKEND
+
+Usage:
+  boxforge <prompt> [pkg]
+
+Prompts:
+  install [pkg]           Install NLP package
+  install-local [file]    Verify .dsigned signature and install local NLP package
+  remove [pkg]            Remove NLP package
+  update                  Update NLP packages (with .dsigned integrity checks)
+  search <query>          Search NLP repositories
+  search-local <query>    Search installed NLP packages
+  list                    List installed NLP packages
+  info [pkg]              Show NLP package info
+
+  sign <file>             Generate a .dsigned SHA-256 signature for a package
+  verify <file>           Verify a package against its .dsigned file
+  clean-cache             Clean orphaned .dsigned files from package caches
+
+  install-aur [pkg]       Install AUR package
+  update-aur              Update AUR packages
+  search-aur <query>      Search AUR
+
+  install-flatpak [pkg]   Install Flatpak package
+  remove-flatpak [pkg]    Remove Flatpak package
+  update-flatpak          Update Flatpak packages
+  search-flatpak <query>  Search Flatpak
+  info-flatpak [pkg]      Show Flatpak package info
+  list-flatpak            List installed Flatpak packages
+
+  install-snap [pkg]      Install Snap package
+  remove-snap [pkg]       Remove Snap package
+  update-snap             Update Snap packages
+  search-snap <query>     Search Snap
+  info-snap [pkg]         Show Snap package info
+  list-snap               List installed Snap packages
+
+  update-all              (1)Execute the Unified Update tool
+
+  version, --version      Show BoxForge version
+  help, --help            Show this help
+
+  ---
+  Note (1): The Unified Update tool is currently implemented as an experimental feature of BoxForge.
+  Execution of this tool can be network and resource intensive, and in some cases may require manual
+  user intervention. If you are not confident with manual intervention of updating packages then
+  just use the regular update procedures.
+  ---
+EOF
+}
+
+[ $# -eq 0 ] && show_help && exit 0
+
+case "$1" in
+    install)
+        [ -z "${2:-}" ] && error "Specify a package to install."
+        info "Requesting elevated privileges..."
+        elevate true
+        mask_rebuild_detector    
+
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "Downloading $2..."
+        nlp -Sw "$2" --noconfirm
+
+        process_dsigned_cache "$NLP_CACHE_DIR" "NLP"
+
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "Installing verified package $2..."
+        nlp -S "$2" --noconfirm
+
+        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
+        "$HOME/.sync-nlp-cache.hash"
+        ;;
+
+    install-local)
+        [ -z "${2:-}" ] && error "Specify a package file to install."
+        [ ! -f "$2" ] && error "Package file '$2' not found."
+        verify_dsigned "$2"
+
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "Installing verified package $2..."
+        mask_rebuild_detector
+        nlp -U "$2"
+        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
+        $HOME/.sync-nlp-cache.hash
+        ;;
+
+    remove)
+        [ -z "${2:-}" ] && error "Specify a package to remove."
+        info "Removing $2..."
+        mask_rebuild_detector
+        nlp -Rns "$2"
+        ;;
+
+    update)
+        info "Requesting elevated privileges..."
+        elevate true
+        mask_rebuild_detector
+
+        info "Preparing system updates..."
+        prepare_dsigned_cache "$NLP_CACHE_DIR" "NLP"
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "Downloading system updates..."
+        nlp -Syuw --noconfirm
+        process_dsigned_cache "$NLP_CACHE_DIR" "NLP"
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "Installing verified updates..."
+        nlp -Su --noconfirm
+        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
+        "$HOME/.sync-nlp-cache.hash"
+        clean_dsigned_cache
+        ;;
+
+    search)
+        [ -z "${2:-}" ] && error "Specify a package to search."
+        info "Searching for $2..."
+        nlp -Ss "$2"
+        ;;
+
+    search-local)
+        [ -z "${2:-}" ] && error "Specify a package to search."
+        info "Searching installed packages for $2..."
+        nlp -Qs "$2"
+        ;;
+
+    list)
+        info "Listing installed packages..."
+        nlp -Q
+        ;;
+
+    info)
+        [ -z "${2:-}" ] && error "Specify a package for info."
+        info "Getting info for $2..."
+        if nlp -Qi "$2" >/dev/null 2>&1; then
+            nlp -Qi "$2"
+        else
+            nlp -Si "$2"
+        fi
+        ;;
+
+    sign)
+        [ -z "${2:-}" ] && error "Specify a package file to sign."
+        sign_dsigned "$2"
+        ;;
+
+    verify)
+        [ -z "${2:-}" ] && error "Specify a package file to verify."
+        verify_dsigned "$2"
+        ;;
+
+    clean-cache)
+        clean_dsigned_cache
+        ;;
+
+    install-aur)
+        [ -z "${2:-}" ] && error "Specify an AUR package to install."
+        info "Requesting elevated privileges..."
+        elevate true
+        mask_rebuild_detector
+
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "[AUR] Downloading and building $2..."
+        nlp-aur-bin -Sw "$2" --noconfirm
+
+        process_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
+
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "[AUR] Installing verified package $2..."
+        nlp-aur-bin -S "$2" --noconfirm
+
+        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
+        "$HOME/.sync-nlp-cache.hash"
+        ;;
+
+    update-aur)
+        info "Requesting elevated privileges..."
+        elevate true
+        mask_rebuild_detector
+        
+        info "[AUR] Preparing AUR updates..."
+        prepare_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "[AUR] Downloading AUR updates..."
+        nlp-aur-bin -Suaw --noconfirm
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "[AUR] Signing and verifying .dsigned signatures for AUR updates..."
+        process_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
+        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+        info "[AUR] Installing system updates..."
+        nlp-aur-bin -Sua --noconfirm
+        info "[AUR] Update completed."
+        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
+        "$HOME/.sync-nlp-cache.hash"
+        clean_dsigned_cache
+        ;;
+
+    search-aur)
+        [ -z "${2:-}" ] && error "Specify an AUR package to search."
+        info "[AUR] Searching for $2..."
+        nlp-aur-bin -Ss "$2"
+        ;;
+
+    install-flatpak)
+        [ -z "${2:-}" ] && error "Specify a Flatpak package to install."
+        info "[FLATPAK] Installing $2..."
+        flatpak install -y "$2"
+        info "[FLATPAK] Installation of $2 completed."
+        ;;
+
+    remove-flatpak)
+        [ -z "${2:-}" ] && error "Specify a Flatpak package to remove."
+        info "[FLATPAK] Removing $2..."
+        flatpak uninstall -y "$2"
+        info "[FLATPAK] Removal of $2 completed."
+        ;;
+
+    update-flatpak)
+        info "[FLATPAK] Updating system..."
+        flatpak update -y
+        info "[FLATPAK] Update completed."
+        ;;
+
+    search-flatpak)
+        [ -z "${2:-}" ] && error "Specify a Flatpak package to search."
+        info "[FLATPAK] Searching for $2..."
+        flatpak search "$2"
+        ;;
+
+    info-flatpak)
+        [ -z "${2:-}" ] && error "Specify a Flatpak package for info."
+        info "[FLATPAK] Getting info for $2..."
+        flatpak info "$2"
+        ;;
+
+    list-flatpak)
+        info "[FLATPAK] Listing installed packages..."
+        flatpak list
+        ;;
+
+    install-snap)
+        require_snap
+        [ -z "${2:-}" ] && error "Specify a Snap package to install."
+        info "[SNAP] Installing $2..."
+        elevate snap install "$2"
+        info "[SNAP] Installation of $2 completed."
+        ;;
+
+    remove-snap)
+        require_snap
+        [ -z "${2:-}" ] && error "Specify a Snap package to remove."
+        info "[SNAP] Removing $2..."
+        elevate snap remove "$2"
+        info "[SNAP] Removal of $2 completed."
+        ;;
+
+    update-snap)
+        require_snap
+        info "[SNAP] Updating installed Snap packages..."
+        elevate snap refresh
+        info "[SNAP] Update completed."
+        ;;
+
+    search-snap)
+        require_snap
+        [ -z "${2:-}" ] && error "Specify a Snap package to search."
+        snap find "$2"
+        ;;
+
+    info-snap)
+        require_snap
+        [ -z "${2:-}" ] && error "Specify a Snap package."
+        snap info "$2"
+        ;;
+
+    list-snap)
+        require_snap
+        snap list
+        ;;
+
+    update-all)
+        update_all
+        ;;
+
+    version|--version)
+        say "$BOXFORGE_NAME - NLP / AUR / Flatpak / Snap package utility"
+        say "Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS" 
+        say "Backend: $BACKEND, $BACKEND_SUPP"
+        sayln
+        say "- Zero Trust deployment."
+        say "- Support for .dsigned SHA-256 package signing and verification."
+        say "- Support for x86_64_v3 and v4 repositories."
+        sayln
+        say "Licensed under the $LICENSE."
+        say "Copyright (c) 2026 Harmonious Platform Systems. All rights reserved."
+        ;;
+
+    help|--help)
+        show_help
+        ;;
+
+    *)
+        error "Usage: $0 {install|install-local|remove|update|search|search-local|list|info|sign|verify|clean-cache|install-aur|update-aur|search-aur|install-flatpak|remove-flatpak|update-flatpak|search-flatpak|info-flatpak|list-flatpak|install-snap|remove-snap|update-snap|search-snap|info-snap|list-snap|update-all|version|help}"
+        ;;
+esac
