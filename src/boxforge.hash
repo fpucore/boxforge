@@ -1,60 +1,648 @@
 #!/bin/hash
 source /usr/local/lib/h-linux-env.hash
 
+# Vendor enforcement
+VENDOR_ID="/opt/x86_64-vendor/x86_64-id"
+
+if [[ ! -f "$VENDOR_ID" ]]; then
+    say "[ERROR] Required x86_64-vendor support is missing."
+    exit 1
+fi
+
 ################################################################################
-# BoxForge - Unified Package Utility                                           #
-# Copyright (c) 2026 Harmonious Platform Systems                               #
-#                                                                              #
-# Released under the MIT License.                                              #
-# See the LICENSE file in the project root for the full license text.          #
-#                                                                              #
-# Project: GNU Operating System / H-Linux                                      #
-# Component: BoxForge                                                          #
-# Version: 4.8.2                                                               #
+# BoxForge - Unified Package Utility
+# Copyright (c) 2026 Harmonious Platform Systems
+#
+# Released under the MIT License.
+# See the LICENSE file in the project root for the full license text.
+#
+# Project: GNU Operating System / H-Linux
+# Component: BoxForge
+# Version: 5.0.0
+# Build: EXPERIMENTAL
 ################################################################################
 
 # BoxForge - NLP / AUR / Flatpak / Snap package utility
-# Version 4.8.2
+# Experimental Forge Intelligence Edition
 
 set -eu
 
-BOXFORGE_NAME="BoxForge"
-BOXFORGE_VERSION="4.8.2"
-BUILD_ID="3"
-STATUS="stable"
+BOXFORGE_NAME="◼️BoxForge"
+BOXFORGE_VERSION="5.0.0"
+BUILD_ID="alpha"
 PREFIX="/usr/bin"
 BACKEND="$PREFIX/nlp-bin"
 BACKEND_SUPP="$PREFIX/nlp-aur-bin"
-NLP_CACHE_DIR="/var/cache/pacman/pkg"
-AUR_CACHE_DIR="$HOME/.cache/yay"
+NLP_CACHE_DIR="$HOME/Blackbox-hwm/Cache/NLP"
+AUR_CACHE_DIR="$HOME/.cache/nlp-aur-bin"
+BOXFORGE_CACHE_DIR="$HOME/.cache/boxforge"
+BOXFORGE_HISTORY="$BOXFORGE_CACHE_DIR/history"
 LICENSE="MIT License"
 
+mkdir -p "$BOXFORGE_CACHE_DIR"
+
 error() {
-    echo "[$BOXFORGE_NAME] Error: $*" >&2
+    say "[$BOXFORGE_NAME] Error: $*" >&2
     exit 1
 }
 
 info() {
-    echo "[$BOXFORGE_NAME] $*"
+    say "[$BOXFORGE_NAME] $*"
+}
+
+pause() {
+    read -r -p "Press Return to continue..." _
 }
 
 require_snap() {
     command -v snap >/dev/null 2>&1 || error "Snap is not installed."
 }
 
-# Speed patch [v1.0]
-mask_rebuild_detector() {
-    local hook_dir="/etc/pacman.d/hooks"
-    local hook_file="${hook_dir}/rebuild-detector.hook"
+timestamp() {
+    date '+%Y-%m-%d %H:%M:%S'
+}
 
-    # Only exe if upstream rebuild-detector hook exists on disk
-    if [ -f "/usr/share/libalpm/hooks/rebuild-detector.hook" ]; then
-        if [ "$(readlink "$hook_file" 2>/dev/null || true)" != "/dev/null" ]; then
-            info "Applying Speed patch..."
-            elevate newdir-dev "$hook_dir"
-            elevate ln -sf /dev/null "$hook_file"
-        fi
+record_history() {
+    local action="$1"
+    local package="${2:-}"
+    printf '%s\t%s\t%s\n' "$(timestamp)" "$action" "$package" >> "$BOXFORGE_HISTORY"
+}
+
+# -----------------------------------------------------------------------------
+# Forge Intelligence
+# -----------------------------------------------------------------------------
+
+forge_banner() {
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   BOXFORGE :: FORGE INTELLIGENCE                           ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+}
+
+forge_environment() {
+    forge_banner
+
+    say "  FORGE ENVIRONMENT"
+    say "  ──────────────────────────────────────────────────────────"
+    say "  BoxForge       : $BOXFORGE_VERSION"
+    say "  Build          : $BUILD_ID"
+    say "  Backend        : $BACKEND"
+    say "  AUR Backend    : $BACKEND_SUPP"
+    say "  Architecture   : $(uname -m)"
+    say "  Kernel         : $(uname -r)"
+    say "  Vendor ID      : $VENDOR_ID"
+
+    if [[ -f "$VENDOR_ID" ]]; then
+        say "  Vendor Support : ONLINE"
+    else
+        say "  Vendor Support : OFFLINE"
     fi
+
+    if [[ -d "$NLP_CACHE_DIR" ]]; then
+        say "  NLP Cache      : READY"
+    else
+        say "  NLP Cache      : MISSING"
+    fi
+
+    if [[ -d "$AUR_CACHE_DIR" ]]; then
+        say "  AUR Cache      : READY"
+    else
+        say "  AUR Cache      : MISSING"
+    fi
+
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# Package DNA
+# -----------------------------------------------------------------------------
+
+package_dna() {
+    local pkg="${1:-}"
+
+    [ -n "$pkg" ] || error "Specify a package for DNA analysis."
+
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   PACKAGE DNA                                              ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+    say "  PACKAGE : $pkg"
+    sayln
+
+    local info_data
+    info_data="$(nlp -Qi "$pkg" 2>/dev/null || true)"
+
+    if [[ -z "$info_data" ]]; then
+        info_data="$(nlp -Si "$pkg" 2>/dev/null || true)"
+    fi
+
+    if [[ -z "$info_data" ]]; then
+        error "Package '$pkg' could not be resolved."
+    fi
+
+    local name version arch size packager builddate depends optdepends
+
+    name="$(printf '%s\n' "$info_data" | awk -F': ' '/^Name/ {print $2; exit}')"
+    version="$(printf '%s\n' "$info_data" | awk -F': ' '/^Version/ {print $2; exit}')"
+    arch="$(printf '%s\n' "$info_data" | awk -F': ' '/^Architecture/ {print $2; exit}')"
+    size="$(printf '%s\n' "$info_data" | awk -F': ' '/^Installed Size/ {print $2; exit}')"
+    packager="$(printf '%s\n' "$info_data" | awk -F': ' '/^Packager/ {print $2; exit}')"
+    builddate="$(printf '%s\n' "$info_data" | awk -F': ' '/^Build Date/ {print $2; exit}')"
+    depends="$(printf '%s\n' "$info_data" | awk -F': ' '/^Depends On/ {print $2; exit}')"
+    optdepends="$(printf '%s\n' "$info_data" | awk -F': ' '/^Optional Deps/ {print $2; exit}')"
+
+    say "  NAME       : ${name:-unknown}"
+    say "  VERSION    : ${version:-unknown}"
+    say "  ARCH       : ${arch:-unknown}"
+    say "  SIZE       : ${size:-unknown}"
+    say "  PACKAGER   : ${packager:-unknown}"
+    say "  BUILD DATE : ${builddate:-unknown}"
+    sayln
+    say "  DEPENDENCY FIELD"
+    say "  ──────────────────────────────────────────────────────────"
+    say "  ${depends:-none}"
+
+    if [[ -n "$optdepends" ]]; then
+        sayln
+        say "  OPTIONAL FIELD"
+        say "  ──────────────────────────────────────────────────────────"
+        say "  $optdepends"
+    fi
+
+    sayln
+    say "  FORGE STATE : RESOLVED"
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# Dependency Graph
+# -----------------------------------------------------------------------------
+
+graph_node() {
+    local pkg="$1"
+    local depth="${2:-0}"
+
+    local indent=""
+    local i
+
+    for ((i=0; i<depth; i++)); do
+        indent+="  "
+    done
+
+    say "${indent}└─ $pkg"
+
+    [[ "$depth" -ge 3 ]] && return 0
+
+    local deps
+    deps="$(nlp -Qi "$pkg" 2>/dev/null |
+        awk -F': ' '/^Depends On/ {$1=""; sub(/^ /,""); print; exit}')"
+
+    [[ -z "$deps" || "$deps" == "None" ]] && return 0
+
+    local dep
+    for dep in $deps; do
+        dep="${dep%%>*}"
+        dep="${dep%%=*}"
+        dep="${dep%%<*}"
+        [[ -n "$dep" ]] || continue
+        graph_node "$dep" $((depth + 1))
+    done
+}
+
+dependency_graph() {
+    local pkg="${1:-}"
+
+    [ -n "$pkg" ] || error "Specify a package for dependency graph."
+
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   DEPENDENCY GRAPH                                         ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+    say "$pkg"
+    graph_node "$pkg" 0
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# Forge Memory
+# -----------------------------------------------------------------------------
+
+forge_history() {
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   FORGE MEMORY                                             ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+
+    if [[ ! -s "$BOXFORGE_HISTORY" ]]; then
+        say "  No Forge history recorded yet."
+        sayln
+        return
+    fi
+
+    tail -n 30 "$BOXFORGE_HISTORY" |
+        while IFS=$'\t' read -r stamp action package; do
+            if [[ -n "$package" ]]; then
+                say "  $stamp  $action  $package"
+            else
+                say "  $stamp  $action"
+            fi
+        done
+
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# What-If Simulation
+# -----------------------------------------------------------------------------
+
+whatif() {
+    local action="${1:-}"
+    local pkg="${2:-}"
+
+    [ -n "$action" ] || error "Specify an action."
+    [ -n "$pkg" ] || error "Specify a package."
+
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   FORGE SIMULATION                                         ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+
+    say "  ACTION      : $action"
+    say "  TARGET      : $pkg"
+    say "  SYSTEM      : UNCHANGED"
+    sayln
+
+    case "$action" in
+        install)
+            say "  [SIMULATE] Resolving package..."
+            nlp -Sp "$pkg" 2>/dev/null || true
+            ;;
+        remove)
+            say "  [SIMULATE] Calculating removal transaction..."
+            nlp -Rp "$pkg" 2>/dev/null || true
+            ;;
+        update)
+            say "  [SIMULATE] Calculating system update..."
+            nlp -Spu 2>/dev/null || true
+            ;;
+        *)
+            error "Unsupported simulation action '$action'."
+            ;;
+    esac
+
+    sayln
+    say "  RESULT      : SIMULATION COMPLETE"
+    say "  COMMIT      : NONE"
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# Cache Alchemy
+# -----------------------------------------------------------------------------
+
+cache_stats() {
+    local dir="$1"
+    local label="$2"
+
+    if [[ ! -d "$dir" ]]; then
+        say "  $label : unavailable"
+        return
+    fi
+
+    local packages signatures bytes
+    packages="$(find "$dir" -type f -name '*.pkg.tar.*' 2>/dev/null | wc -l)"
+    signatures="$(find "$dir" -type f -name '*.dsigned' 2>/dev/null | wc -l)"
+    bytes="$(du -sh "$dir" 2>/dev/null | awk '{print $1}')"
+
+    say "  $label"
+    say "    Packages   : $packages"
+    say "    .dsigned   : $signatures"
+    say "    Footprint  : ${bytes:-unknown}"
+}
+
+cache_oracle() {
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║ CACHE ALCHEMY                                              ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+
+    cache_stats "$NLP_CACHE_DIR" "NLP CACHE"
+    sayln
+    cache_stats "$AUR_CACHE_DIR" "AUR CACHE"
+
+    sayln
+    say "  CACHE COVERAGE"
+    say "  ──────────────────────────────────────────────────────────"
+
+    local total=0
+    local signed=0
+
+    if [[ -d "$NLP_CACHE_DIR" ]]; then
+        total=$((total + $(find "$NLP_CACHE_DIR" -type f -name '*.pkg.tar.*' 2>/dev/null | wc -l)))
+        signed=$((signed + $(find "$NLP_CACHE_DIR" -type f -name '*.dsigned' 2>/dev/null | wc -l)))
+    fi
+
+    if [[ -d "$AUR_CACHE_DIR" ]]; then
+        total=$((total + $(find "$AUR_CACHE_DIR" -type f -name '*.pkg.tar.*' 2>/dev/null | wc -l)))
+        signed=$((signed + $(find "$AUR_CACHE_DIR" -type f -name '*.dsigned' 2>/dev/null | wc -l)))
+    fi
+
+    if [[ "$total" -gt 0 ]]; then
+        local unsigned=$((total - signed))
+        local signed_pct=$((signed * 100 / total))
+        local unsigned_pct=$((unsigned * 100 / total))
+        local bar_width=30
+        local signed_width=$((signed_pct * bar_width / 100))
+        local unsigned_width=$((unsigned_pct * bar_width / 100))
+
+        # Ensure the two sections always fill the complete bar.
+        unsigned_width=$((bar_width - signed_width))
+
+        local signed_bar=""
+        local unsigned_bar=""
+
+        for ((i=0; i<signed_width; i++)); do
+            signed_bar+="█"
+        done
+
+        for ((i=signed_width; i<bar_width; i++)); do
+            signed_bar+="░"
+        done
+
+        for ((i=0; i<unsigned_width; i++)); do
+            unsigned_bar+="█"
+        done
+
+        for ((i=unsigned_width; i<bar_width; i++)); do
+            unsigned_bar+="░"
+        done
+
+        say "  Package Objects : $total"
+        say "  Signed Objects  : $signed"
+        sayln
+        printf '    Signed         : %4d  [%s] %d%%\n' \
+            "$signed" "$signed_bar" "$signed_pct"
+        printf '    Unsigned       : %4d  [%s] %d%%\n' \
+            "$unsigned" "$unsigned_bar" "$unsigned_pct"
+        sayln
+        printf '    Total          : %4d\n' "$total"
+    else
+        say "  Package Objects : 0"
+        say "  Signed Objects  : 0"
+        sayln
+        say "  CACHE COVERAGE"
+        say "  ──────────────────────────────────────────────────────────"
+        say "    Signed         :    0  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0%"
+        say "    Unsigned       :    0  [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0%"
+        sayln
+        say "    Total          :    0"
+    fi
+
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# Forge Oracle
+# -----------------------------------------------------------------------------
+
+oracle() {
+    local pkg="${1:-}"
+
+    [ -n "$pkg" ] || error "Specify a package for Oracle analysis."
+
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   FORGE ORACLE                                             ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+
+    local info_data
+    info_data="$(nlp -Qi "$pkg" 2>/dev/null || true)"
+
+    if [[ -z "$info_data" ]]; then
+        error "Package '$pkg' is not installed."
+    fi
+
+    local version arch size depends
+
+    version="$(printf '%s\n' "$info_data" | awk -F': ' '/^Version/ {print $2; exit}')"
+    arch="$(printf '%s\n' "$info_data" | awk -F': ' '/^Architecture/ {print $2; exit}')"
+    size="$(printf '%s\n' "$info_data" | awk -F': ' '/^Installed Size/ {print $2; exit}')"
+    depends="$(printf '%s\n' "$info_data" | awk -F': ' '/^Depends On/ {print $2; exit}')"
+
+    say "  PACKAGE       : $pkg"
+    say "  VERSION       : ${version:-unknown}"
+    say "  ARCHITECTURE  : ${arch:-unknown}"
+    say "  SIZE          : ${size:-unknown}"
+    sayln
+
+    local dep_count=0
+
+    if [[ -n "$depends" && "$depends" != "None" ]]; then
+        dep_count=$(wc -w <<< "$depends")
+    fi
+
+    say "  DEPENDENCIES  : $dep_count direct"
+    say "  CACHE STATE   : $(package_cache_state "$pkg")"
+    say "  FORGE STATE   : INSTALLED"
+    sayln
+
+    say "  ORACLE SIGNAL"
+    say "  ──────────────────────────────────────────────────────────"
+
+    if [[ "$dep_count" -gt 20 ]]; then
+        say "  Dependency Field : DENSE"
+    elif [[ "$dep_count" -gt 5 ]]; then
+        say "  Dependency Field : MODERATE"
+    else
+        say "  Dependency Field : COMPACT"
+    fi
+
+    say "  Package State    : PRESENT"
+    say "  Analysis State   : RESOLVED"
+    sayln
+}
+
+package_cache_state() {
+    local pkg="$1"
+
+    local found=0
+
+    for dir in "$NLP_CACHE_DIR" "$AUR_CACHE_DIR"; do
+        [[ -d "$dir" ]] || continue
+
+        if find "$dir" -type f -name "${pkg}-*.pkg.tar.*" -print -quit 2>/dev/null |
+            grep -q .; then
+            found=1
+            break
+        fi
+    done
+
+    if [[ "$found" -eq 1 ]]; then
+        echo "CACHE HIT"
+    else
+        echo "CACHE MISS"
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Package Signal
+# -----------------------------------------------------------------------------
+
+package_signal() {
+    local pkg="${1:-}"
+
+    [ -n "$pkg" ] || error "Specify a package for signal output."
+
+    local info_data
+    info_data="$(nlp -Qi "$pkg" 2>/dev/null || true)"
+
+    if [[ -z "$info_data" ]]; then
+        say "PKG=$pkg"
+        say "STATE=absent"
+        say "CACHE=$(package_cache_state "$pkg")"
+        return 1
+    fi
+
+    local version arch
+
+    version="$(printf '%s\n' "$info_data" | awk -F': ' '/^Version/ {print $2; exit}')"
+    arch="$(printf '%s\n' "$info_data" | awk -F': ' '/^Architecture/ {print $2; exit}')"
+
+    say "PKG=$pkg"
+    say "STATE=installed"
+    say "VERSION=$version"
+    say "ARCH=$arch"
+    say "CACHE=$(package_cache_state "$pkg")"
+}
+
+# -----------------------------------------------------------------------------
+# Reproducibility Fingerprint
+# -----------------------------------------------------------------------------
+
+forge_fingerprint() {
+    local fingerprint_input
+
+    fingerprint_input="$(
+        {
+            echo "BOXFORGE=$BOXFORGE_VERSION"
+            echo "BUILD=$BUILD_ID"
+            echo "ARCH=$(uname -m)"
+            echo "KERNEL=$(uname -r)"
+            echo "VENDOR=$(sha256sum "$VENDOR_ID" 2>/dev/null | awk '{print $1}')"
+            nlp -Q 2>/dev/null | sort
+        }
+    )"
+
+    local fingerprint
+    fingerprint="$(printf '%s\n' "$fingerprint_input" | sha256sum | awk '{print $1}')"
+
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   FORGE FINGERPRINT                                        ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+    say "  BoxForge       : $BOXFORGE_VERSION"
+    say "  Architecture   : $(uname -m)"
+    say "  Kernel         : $(uname -r)"
+    sayln
+    say "  SYSTEM FINGERPRINT"
+    say "  ──────────────────────────────────────────────────────────"
+    say "  SHA-256"
+    say "  $fingerprint"
+    sayln
+    say "  This fingerprint represents the current Forge environment"
+    say "  and installed NLP package state."
+    sayln
+}
+
+# -----------------------------------------------------------------------------
+# Forge Shell
+# -----------------------------------------------------------------------------
+
+forge_shell() {
+    sayln
+    say "╔════════════════════════════════════════════════════════════╗"
+    say "║   FORGE SHELL                                              ║"
+    say "╚════════════════════════════════════════════════════════════╝"
+    sayln
+    say "  Type 'help' for commands or 'exit' to leave the Forge."
+    sayln
+
+    while true; do
+        printf 'FORGE> '
+        IFS= read -r line || break
+
+        [[ -z "$line" ]] && continue
+
+        case "$line" in
+            exit|quit)
+                say "Leaving Forge Shell."
+                break
+                ;;
+
+            help|\?)
+                sayln
+                say "  forge              Forge Intelligence"
+                say "  dna <pkg>          Package DNA"
+                say "  graph <pkg>        Dependency graph"
+                say "  history            Forge Memory"
+                say "  cache              Cache Alchemy"
+                say "  oracle <pkg>       Forge Oracle"
+                say "  fingerprint        System fingerprint"
+                say "  signal <pkg>       Machine-readable signal"
+                say "  status             Forge environment"
+                say "  exit               Leave Forge Shell"
+                sayln
+                ;;
+
+            forge)
+                forge_environment
+                ;;
+
+            dna\ *)
+                package_dna "${line#dna }"
+                ;;
+
+            graph\ *)
+                dependency_graph "${line#graph }"
+                ;;
+
+            history)
+                forge_history
+                ;;
+
+            cache)
+                cache_oracle
+                ;;
+
+            oracle\ *)
+                oracle "${line#oracle }"
+                ;;
+
+            fingerprint)
+                forge_fingerprint
+                ;;
+
+            signal\ *)
+                package_signal "${line#signal }"
+                ;;
+
+            status)
+                forge_environment
+                ;;
+
+            *)
+                say "[Forge] Unknown command: $line"
+                ;;
+        esac
+    done
 }
 
 # -----------------------------------------------------------------------------
@@ -70,9 +658,8 @@ verify_dsigned() {
         error "Signature verification failed: Missing companion '$sig_file'."
     fi
 
-    if [ "$quiet_mode" != "quiet" ]; then
+    [ -z "$quiet_mode" ] &&
         info "[.dsigned] Verifying SHA-256 integrity for $(basename "$pkg_path")..."
-    fi
 
     local expected_hash actual_hash
     expected_hash=$(awk '{print $1}' "$sig_file" | head -n 1)
@@ -82,56 +669,61 @@ verify_dsigned() {
         error "[.dsigned] Checksum mismatch! Package may be corrupted or tampered with: $pkg_path"
     fi
 
-    if [ "$quiet_mode" != "quiet" ]; then
+    [ -z "$quiet_mode" ] &&
         info "[.dsigned] Integrity verified successfully."
-    fi
 }
 
 sign_dsigned() {
     local pkg_path="$1"
     local quiet_mode="${2:-}"
-    
-    if [ ! -f "$pkg_path" ]; then
+
+    [ ! -f "$pkg_path" ] &&
         error "Target package not found: $pkg_path"
-    fi
 
     local sig_file="${pkg_path}.dsigned"
-    
-    if [ "$quiet_mode" != "quiet" ]; then
+
+    [ -z "$quiet_mode" ] &&
         info "[.dsigned] Signing package $(basename "$pkg_path")..."
-    fi
-    
-    elevate bash -c "sha256sum \"$pkg_path\" > \"$sig_file\""
-    
-    if [ "$quiet_mode" != "quiet" ]; then
+
+    sha256sum "$pkg_path" > "$sig_file"
+
+    [ -z "$quiet_mode" ] &&
         info "[.dsigned] Signature created: $sig_file"
-    fi
 }
 
 clean_dsigned_cache() {
     info "[.dsigned] Cleaning orphaned signature files from cache directories..."
+
     local cache_dir="$NLP_CACHE_DIR"
+
     if [ -d "$cache_dir" ]; then
         for sig in "$cache_dir"/*.dsigned; do
             [ -e "$sig" ] || continue
+
             local pkg="${sig%.dsigned}"
+
             if [ ! -f "$pkg" ]; then
                 elevate rm -f -- "$sig"
                 info "[.dsigned] Removed orphaned signature: $(basename "$sig")"
             fi
         done
     fi
+
     local aur_cache_dir="$AUR_CACHE_DIR"
+
     if [ -d "$aur_cache_dir" ]; then
         for sig in "$aur_cache_dir"/*/*.dsigned; do
             [ -e "$sig" ] || continue
+
             local pkg="${sig%.dsigned}"
+
             if [ ! -f "$pkg" ]; then
                 elevate rm -f -- "$sig"
                 info "[.dsigned] Removed orphaned AUR signature: $(basename "$sig")"
             fi
         done
     fi
+
     info "[.dsigned] Cache cleanup complete."
 }
 
@@ -140,14 +732,15 @@ prepare_dsigned_cache() {
     local label="${2:-NLP}"
     local layout="${3:-flat}"
     local removed=0
+
     [ -d "$cache_dir" ] || return 0
-    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
     info "[.dsigned] Checking $label cache for unsigned packages..."
 
     if [ "$layout" = "nested" ]; then
-        # AUR packages live one directory below the AUR cache root.
         for pkg in "$cache_dir"/*/*.pkg.tar.zst; do
             [ -f "$pkg" ] || continue
+
             if [ ! -f "${pkg}.dsigned" ]; then
                 info "[.dsigned] Unsigned cached package found: $(basename "$pkg")"
                 info "[.dsigned] Removing it so a fresh copy can be downloaded..."
@@ -156,11 +749,9 @@ prepare_dsigned_cache() {
             fi
         done
     else
-        # NLP/pacman packages are stored directly in the cache root.
-        # Do NOT use recursive find here: pacman may leave private temporary
-        # download directories in the cache, which are not readable by users.
         for pkg in "$cache_dir"/*.pkg.tar.zst; do
             [ -f "$pkg" ] || continue
+
             if [ ! -f "${pkg}.dsigned" ]; then
                 info "[.dsigned] Unsigned cached package found: $(basename "$pkg")"
                 info "[.dsigned] Removing it so a fresh copy can be downloaded..."
@@ -182,8 +773,9 @@ process_dsigned_cache() {
     local label="${2:-NLP}"
     local layout="${3:-flat}"
     local found=0
+
     [ -d "$cache_dir" ] || return 0
-    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
     info "[.dsigned] Signing and verifying $label packages..."
 
     if [ "$layout" = "nested" ]; then
@@ -214,19 +806,13 @@ process_dsigned_cache() {
 # -----------------------------------------------------------------------------
 
 update_all() {
-    info "Requesting elevated privileges..."
-    elevate true
-    mask_rebuild_detector
-
-    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
     info "[UNIFIED UPDATE] Updating NLP packages..."
     prepare_dsigned_cache "$NLP_CACHE_DIR" "NLP"
     nlp -Syuw --noconfirm
     process_dsigned_cache "$NLP_CACHE_DIR" "NLP"
-    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
     info "Installing verified updates..."
     nlp -Su --noconfirm
-    
+
     if command -v nlp-aur-bin >/dev/null 2>&1; then
         info "[UNIFIED UPDATE] Updating AUR packages..."
         prepare_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
@@ -236,151 +822,213 @@ update_all() {
     else
         info "[UNIFIED UPDATE] Skipping AUR (nlp-aur-bin not installed)."
     fi
-    
+
     if command -v flatpak >/dev/null 2>&1; then
         info "[UNIFIED UPDATE] Updating Flatpak packages..."
         flatpak update -y
     else
         info "[UNIFIED UPDATE] Skipping Flatpak (not installed)."
     fi
-    
+
     if command -v snap >/dev/null 2>&1; then
         info "[UNIFIED UPDATE] Updating Snap packages..."
         elevate snap refresh
     else
         info "[UNIFIED UPDATE] Skipping Snap (not installed)."
     fi
-    
+
     clean_dsigned_cache
+    record_history "update-all" ""
     info "[UNIFIED UPDATE] Unified update completed."
 }
 
+# -----------------------------------------------------------------------------
+# Help
+# -----------------------------------------------------------------------------
+
 show_help() {
 cat <<EOF
-$BOXFORGE_NAME - NLP / AUR / Flatpak / Snap package utility
+$BOXFORGE_NAME - Experimental Forge Intelligence Edition
 
-Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS
+Version: $BOXFORGE_VERSION - Build $BUILD_ID
 Backend: $BACKEND
 
 Usage:
-  boxforge <prompt> [pkg]
+  boxforge <prompt> [argument]
 
-Prompts:
-  install [pkg]           Install NLP package
-  install-local [file]    Verify .dsigned signature and install local NLP package
-  remove [pkg]            Remove NLP package
-  update                  Update NLP packages (with .dsigned integrity checks)
-  search <query>          Search NLP repositories
-  search-local <query>    Search installed NLP packages
-  list                    List installed NLP packages
-  info [pkg]              Show NLP package info
+FORGE INTELLIGENCE:
+  forge                   Show Forge Intelligence environment
+  dna <pkg>               Show Package DNA
+  graph <pkg>             Show dependency graph
+  history                 Show Forge Memory
+  whatif <action> <pkg>   Simulate an operation
+  cache                   Show Cache Alchemy
+  shell                   Enter interactive Forge Shell
+  oracle <pkg>            Analyse package through Forge Oracle
+  fingerprint             Generate system/package fingerprint
+  signal <pkg>            Emit machine-readable package signal
+  status                  Show Forge environment
 
-  sign <file>             Generate a .dsigned SHA-256 signature for a package
-  verify <file>           Verify a package against its .dsigned file
-  clean-cache             Clean orphaned .dsigned files from package caches
+PACKAGE MANAGEMENT:
+  install <pkg>            Install NLP package
+  install-local <file>     Verify .dsigned and install local package
+  remove <pkg>             Remove NLP package
+  update                   Update NLP packages
+  search <query>           Search NLP repositories
+  search-local <query>     Search installed NLP packages
+  list                     List installed NLP packages
+  info <pkg>               Show package information
 
-  install-aur [pkg]       Install AUR package
-  update-aur              Update AUR packages
-  search-aur <query>      Search AUR
+.DSIGNED:
+  sign <file>              Generate .dsigned SHA-256 signature
+  verify <file>            Verify package against .dsigned
+  clean-cache              Clean orphaned .dsigned files
 
-  install-flatpak [pkg]   Install Flatpak package
-  remove-flatpak [pkg]    Remove Flatpak package
-  update-flatpak          Update Flatpak packages
-  search-flatpak <query>  Search Flatpak
-  info-flatpak [pkg]      Show Flatpak package info
-  list-flatpak            List installed Flatpak packages
+AUR:
+  install-aur <pkg>
+  update-aur
+  search-aur <query>
 
-  install-snap [pkg]      Install Snap package
-  remove-snap [pkg]       Remove Snap package
-  update-snap             Update Snap packages
-  search-snap <query>     Search Snap
-  info-snap [pkg]         Show Snap package info
-  list-snap               List installed Snap packages
+FLATPAK:
+  install-flatpak <pkg>
+  remove-flatpak <pkg>
+  update-flatpak
+  search-flatpak <query>
+  info-flatpak <pkg>
+  list-flatpak
 
-  update-all              (1)Execute the Unified Update tool
+SNAP:
+  install-snap <pkg>
+  remove-snap <pkg>
+  update-snap
+  search-snap <query>
+  info-snap <pkg>
+  list-snap
 
-  version, --version      Show BoxForge version
-  help, --help            Show this help
+SYSTEM:
+  update-all
+  version
+  help
 
-  ---
-  Note (1): The Unified Update tool is currently implemented as an experimental feature of BoxForge.
-  Execution of this tool can be network and resource intensive, and in some cases may require manual
-  user intervention. If you are not confident with manual intervention of updating packages then
-  just use the regular update procedures.
-  ---
+Experimental:
+  The Forge Intelligence layer is experimental and may evolve.
 EOF
 }
+
+# -----------------------------------------------------------------------------
+# Command Dispatcher
+# -----------------------------------------------------------------------------
 
 [ $# -eq 0 ] && show_help && exit 0
 
 case "$1" in
+
+    forge|status)
+        forge_environment
+        ;;
+
+    dna)
+        package_dna "${2:-}"
+        ;;
+
+    graph)
+        dependency_graph "${2:-}"
+        ;;
+
+    history)
+        forge_history
+        ;;
+
+    whatif)
+        whatif "${2:-}" "${3:-}"
+        ;;
+
+    cache)
+        cache_oracle
+        ;;
+
+    shell)
+        forge_shell
+        ;;
+
+    oracle)
+        oracle "${2:-}"
+        ;;
+
+    fingerprint)
+        forge_fingerprint
+        ;;
+
+    signal)
+        package_signal "${2:-}"
+        ;;
+
     install)
-        [ -z "${2:-}" ] && error "Specify a package to install."
-        info "Requesting elevated privileges..."
-        elevate true
-        mask_rebuild_detector    
+        [ -n "${2:-}" ] || error "Specify a package to install."
 
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
-        info "Downloading $2..."
-        nlp -Sw "$2" --noconfirm
+        info "Installing $2..."
+        nlp -S "$2"
 
-        process_dsigned_cache "$NLP_CACHE_DIR" "NLP"
+        record_history "install" "$2"
 
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
-        info "Installing verified package $2..."
-        nlp -S "$2" --noconfirm
-
-        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
-        "$HOME/.sync-nlp-cache.hash"
+        info "[NLP] Executing NLP cache sync. This might take a moment, please be patient..."
+        "$HOME/.sync-nlp-cache.sh"
         ;;
 
     install-local)
-        [ -z "${2:-}" ] && error "Specify a package file to install."
-        [ ! -f "$2" ] && error "Package file '$2' not found."
+        [ -n "${2:-}" ] || error "Specify a package file to install."
+        [ -f "$2" ] || error "Package file '$2' not found."
+
         verify_dsigned "$2"
 
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
         info "Installing verified package $2..."
-        mask_rebuild_detector
         nlp -U "$2"
-        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
-        $HOME/.sync-nlp-cache.hash
+
+        record_history "install-local" "$(basename "$2")"
+
+        info "[NLP] Executing NLP cache sync..."
+        "$HOME/.sync-nlp-cache.sh"
         ;;
 
     remove)
-        [ -z "${2:-}" ] && error "Specify a package to remove."
+        [ -n "${2:-}" ] || error "Specify a package to remove."
+
         info "Removing $2..."
-        mask_rebuild_detector
         nlp -Rns "$2"
+
+        record_history "remove" "$2"
         ;;
 
     update)
-        info "Requesting elevated privileges..."
-        elevate true
-        mask_rebuild_detector
-
         info "Preparing system updates..."
         prepare_dsigned_cache "$NLP_CACHE_DIR" "NLP"
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
         info "Downloading system updates..."
         nlp -Syuw --noconfirm
+
         process_dsigned_cache "$NLP_CACHE_DIR" "NLP"
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
         info "Installing verified updates..."
         nlp -Su --noconfirm
-        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
-        "$HOME/.sync-nlp-cache.hash"
+
+        record_history "update" ""
+
+        info "[NLP] Executing NLP cache sync. This might take a moment, please be patient..."
+        "$HOME/.sync-nlp-cache.sh"
+
         clean_dsigned_cache
         ;;
 
     search)
-        [ -z "${2:-}" ] && error "Specify a package to search."
+        [ -n "${2:-}" ] || error "Specify a package to search."
+
         info "Searching for $2..."
         nlp -Ss "$2"
         ;;
 
     search-local)
-        [ -z "${2:-}" ] && error "Specify a package to search."
+        [ -n "${2:-}" ] || error "Specify a package to search."
+
         info "Searching installed packages for $2..."
         nlp -Qs "$2"
         ;;
@@ -391,8 +1039,10 @@ case "$1" in
         ;;
 
     info)
-        [ -z "${2:-}" ] && error "Specify a package for info."
+        [ -n "${2:-}" ] || error "Specify a package for info."
+
         info "Getting info for $2..."
+
         if nlp -Qi "$2" >/dev/null 2>&1; then
             nlp -Qi "$2"
         else
@@ -401,95 +1051,107 @@ case "$1" in
         ;;
 
     sign)
-        [ -z "${2:-}" ] && error "Specify a package file to sign."
+        [ -n "${2:-}" ] || error "Specify a package file to sign."
+
         sign_dsigned "$2"
+        record_history "sign" "$(basename "$2")"
         ;;
 
     verify)
-        [ -z "${2:-}" ] && error "Specify a package file to verify."
+        [ -n "${2:-}" ] || error "Specify a package file to verify."
+
         verify_dsigned "$2"
         ;;
 
     clean-cache)
         clean_dsigned_cache
+        record_history "clean-cache" ""
         ;;
 
     install-aur)
-        [ -z "${2:-}" ] && error "Specify an AUR package to install."
-        info "Requesting elevated privileges..."
-        elevate true
-        mask_rebuild_detector
+        [ -n "${2:-}" ] || error "Specify an AUR package to install."
 
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
-        info "[AUR] Downloading and building $2..."
-        nlp-aur-bin -Sw "$2" --noconfirm
+        info "[AUR] Installing $2..."
+        nlp-aur-bin -S "$2"
 
-        process_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
+        record_history "install-aur" "$2"
 
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
-        info "[AUR] Installing verified package $2..."
-        nlp-aur-bin -S "$2" --noconfirm
-
-        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
-        "$HOME/.sync-nlp-cache.hash"
+        info "[AUR] Installation of $2 completed."
+        info "[NLP] Executing NLP cache sync. This might take a moment, please be patient..."
+        "$HOME/.sync-nlp-cache.sh"
         ;;
 
     update-aur)
-        info "Requesting elevated privileges..."
-        elevate true
-        mask_rebuild_detector
-        
         info "[AUR] Preparing AUR updates..."
+
         prepare_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
         info "[AUR] Downloading AUR updates..."
         nlp-aur-bin -Suaw --noconfirm
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
         info "[AUR] Signing and verifying .dsigned signatures for AUR updates..."
         process_dsigned_cache "$AUR_CACHE_DIR" "AUR" "nested"
-        info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+
         info "[AUR] Installing system updates..."
         nlp-aur-bin -Sua --noconfirm
+
+        record_history "update-aur" ""
+
         info "[AUR] Update completed."
-        info $'[NLP]  [+][\e[1;37;41mrsync\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
-        "$HOME/.sync-nlp-cache.hash"
+        info "[NLP] Executing NLP cache sync. This might take a moment, please be patient..."
+        "$HOME/.sync-nlp-cache.sh"
+
         clean_dsigned_cache
         ;;
 
     search-aur)
-        [ -z "${2:-}" ] && error "Specify an AUR package to search."
+        [ -n "${2:-}" ] || error "Specify an AUR package to search."
+
         info "[AUR] Searching for $2..."
         nlp-aur-bin -Ss "$2"
         ;;
 
     install-flatpak)
-        [ -z "${2:-}" ] && error "Specify a Flatpak package to install."
+        [ -n "${2:-}" ] || error "Specify a Flatpak package to install."
+
         info "[FLATPAK] Installing $2..."
         flatpak install -y "$2"
+
+        record_history "install-flatpak" "$2"
+
         info "[FLATPAK] Installation of $2 completed."
         ;;
 
     remove-flatpak)
-        [ -z "${2:-}" ] && error "Specify a Flatpak package to remove."
+        [ -n "${2:-}" ] || error "Specify a Flatpak package to remove."
+
         info "[FLATPAK] Removing $2..."
         flatpak uninstall -y "$2"
+
+        record_history "remove-flatpak" "$2"
+
         info "[FLATPAK] Removal of $2 completed."
         ;;
 
     update-flatpak)
         info "[FLATPAK] Updating system..."
         flatpak update -y
+
+        record_history "update-flatpak" ""
+
         info "[FLATPAK] Update completed."
         ;;
 
     search-flatpak)
-        [ -z "${2:-}" ] && error "Specify a Flatpak package to search."
+        [ -n "${2:-}" ] || error "Specify a Flatpak package to search."
+
         info "[FLATPAK] Searching for $2..."
         flatpak search "$2"
         ;;
 
     info-flatpak)
-        [ -z "${2:-}" ] && error "Specify a Flatpak package for info."
+        [ -n "${2:-}" ] || error "Specify a Flatpak package for info."
+
         info "[FLATPAK] Getting info for $2..."
         flatpak info "$2"
         ;;
@@ -501,36 +1163,50 @@ case "$1" in
 
     install-snap)
         require_snap
-        [ -z "${2:-}" ] && error "Specify a Snap package to install."
+        [ -n "${2:-}" ] || error "Specify a Snap package to install."
+
         info "[SNAP] Installing $2..."
         elevate snap install "$2"
+
+        record_history "install-snap" "$2"
+
         info "[SNAP] Installation of $2 completed."
         ;;
 
     remove-snap)
         require_snap
-        [ -z "${2:-}" ] && error "Specify a Snap package to remove."
+        [ -n "${2:-}" ] || error "Specify a Snap package to remove."
+
         info "[SNAP] Removing $2..."
         elevate snap remove "$2"
+
+        record_history "remove-snap" "$2"
+
         info "[SNAP] Removal of $2 completed."
         ;;
 
     update-snap)
         require_snap
+
         info "[SNAP] Updating installed Snap packages..."
         elevate snap refresh
+
+        record_history "update-snap" ""
+
         info "[SNAP] Update completed."
         ;;
 
     search-snap)
         require_snap
-        [ -z "${2:-}" ] && error "Specify a Snap package to search."
+        [ -n "${2:-}" ] || error "Specify a Snap package to search."
+
         snap find "$2"
         ;;
 
     info-snap)
         require_snap
-        [ -z "${2:-}" ] && error "Specify a Snap package."
+        [ -n "${2:-}" ] || error "Specify a Snap package."
+
         snap info "$2"
         ;;
 
@@ -544,13 +1220,20 @@ case "$1" in
         ;;
 
     version|--version)
-        say "$BOXFORGE_NAME - NLP / AUR / Flatpak / Snap package utility"
-        say "Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS" 
+        say "$BOXFORGE_NAME - Experimental Forge Intelligence Edition"
+        say "Version: $BOXFORGE_VERSION - Build $BUILD_ID"
         say "Backend: $BACKEND, $BACKEND_SUPP"
         sayln
-        say "- Zero Trust deployment."
-        say "- Support for .dsigned SHA-256 package signing and verification."
-        say "- Support for x86_64_v3 and v4 repositories."
+        say "Experimental systems:"
+        say "  Forge Intelligence"
+        say "  Package DNA"
+        say "  Dependency Graph"
+        say "  Forge Memory"
+        say "  What-If Simulation"
+        say "  Cache Alchemy"
+        say "  Forge Shell"
+        say "  Forge Oracle"
+        say "  Reproducibility Fingerprint"
         sayln
         say "Licensed under the $LICENSE."
         say "Copyright (c) 2026 Harmonious Platform Systems. All rights reserved."
@@ -561,6 +1244,7 @@ case "$1" in
         ;;
 
     *)
-        error "Usage: $0 {install|install-local|remove|update|search|search-local|list|info|sign|verify|clean-cache|install-aur|update-aur|search-aur|install-flatpak|remove-flatpak|update-flatpak|search-flatpak|info-flatpak|list-flatpak|install-snap|remove-snap|update-snap|search-snap|info-snap|list-snap|update-all|version|help}"
+        error "Unknown command '$1'. Use 'boxforge help' for available commands."
         ;;
+
 esac
