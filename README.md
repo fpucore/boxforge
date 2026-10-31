@@ -6,7 +6,7 @@
 │ | __ ) / _ \ \ \/ /|  ___/ _ \|  _ \ / ___| ____|                      │
 │ |  _ \| | | | \  / | |_ | | | | |_) | |  _|  _|                        │
 │ | |_) | |_| | /  \ |  _|| |_| |  _ <| |_| | |___                       │
-│ |____/ \___/_/_/\_\|_|   \___/|_| \_\\____|_____|  v4.8.2              │
+│ |____/ \___/_/_/\_\|_|   \___/|_| \_\\____|_____|  v4.10.0             │
 │     [Unified Multi-Backend Package Manager & Zero Trust Core]          │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -26,7 +26,7 @@ complete with zero trust local integrity signing and verification.
 -   `nlp-bin`
 -   `nlp-aur-bin`
 -   `sh2c`
--   `rsync`
+-   `rsync-ng`
 
 ---
 
@@ -72,7 +72,7 @@ complete with zero trust local integrity signing and verification.
 ```bash
 > boxforge --version
 BoxForge - NLP / AUR / Flatpak / Snap package utility
-Version: 4.8.2 - Build 3 stable
+Version: 4.10.0 - Build 1 stable
 Backend: /usr/bin/nlp-bin, /usr/bin/nlp-aur-bin
 
 - Zero Trust deployment.
