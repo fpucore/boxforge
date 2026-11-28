@@ -17,23 +17,25 @@ fi
 #                                                                              #
 # Project: GNU Operating System / H-Linux                                      #
 # Component: BoxForge                                                          #
-# Version: 4.10.0                                                               #
+# Version: 4.11.0                                                              #
 ################################################################################
 
 # BoxForge - NLP / AUR / Flatpak / Snap package utility
-# Version 4.10.0
+# Version 4.11.0
 
 set -eu
 
 BOXFORGE_NAME="BoxForge"
-BOXFORGE_VERSION="4.10.0"
-BUILD_ID="1"
-STATUS="stable"
+BOXFORGE_VERSION="4.11.0"
+BUILD_ID="3"
+STATUS="unstable"
 PREFIX="/usr/bin"
 BACKEND="$PREFIX/nlp-bin"
 BACKEND_SUPP="$PREFIX/nlp-aur-bin"
 NLP_CACHE_DIR="/var/cache/pacman/pkg"
 AUR_CACHE_DIR="$HOME/.cache/yay"
+BOXFORGE_DB_DIR="/var/lib/boxforge"
+BOXFORGE_DB="$BOXFORGE_DB_DIR/packages.db"
 LICENSE="MIT License"
 
 error() {
@@ -49,6 +51,10 @@ require_snap() {
     command -v snap >/dev/null 2>&1 || error "Snap is not installed."
 }
 
+require_sqlite() {
+    command -v sqlite3 >/dev/null 2>&1 || error "sqlite3 is required for package database operations."
+}
+
 # Speed patch [v1.0]
 mask_rebuild_detector() {
     local hook_dir="/etc/pacman.d/hooks"
@@ -62,6 +68,317 @@ mask_rebuild_detector() {
             elevate ln -sf /dev/null "$hook_file"
         fi
     fi
+}
+
+# -----------------------------------------------------------------------------
+# SQLite Package Metadata Registry & JSON Query Engine
+# -----------------------------------------------------------------------------
+
+init_db() {
+    require_sqlite
+    if [ ! -f "$BOXFORGE_DB" ]; then
+        info "[DB] Initializing BoxForge SQLite metadata database..."
+        elevate mkdir -p "$BOXFORGE_DB_DIR"
+        elevate sqlite3 "$BOXFORGE_DB" <<'SQL'
+CREATE TABLE IF NOT EXISTS packages (
+    pkg_key        TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    backend        TEXT NOT NULL,
+    version        TEXT,
+    description    TEXT,
+    architecture   TEXT,
+    url            TEXT,
+    licenses       TEXT,
+    depends_on     TEXT,
+    installed_size TEXT,
+    dsigned_sha256 TEXT,
+    status         TEXT NOT NULL DEFAULT 'installed',
+    last_updated   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_packages_name ON packages(name);
+SQL
+        elevate chmod 644 "$BOXFORGE_DB"
+    fi
+}
+
+db_upsert_nlp_pkg() {
+    local pkg_name="$1"
+    local backend_type="${2:-nlp}"
+    local pkg_status="${3:-installed}"
+    local explicit_hash="${4:-}"
+
+    init_db
+
+    local raw_info
+    if ! raw_info=$(nlp -Qi "$pkg_name" 2>/dev/null); then
+        raw_info=$(nlp -Si "$pkg_name" 2>/dev/null) || return 0
+    fi
+
+    elevate python3 -c '
+import sys, sqlite3, datetime, glob, os
+
+db_path, req_name, backend, status, explicit_hash, nlp_cache, aur_cache = sys.argv[1:8]
+raw = sys.stdin.read()
+
+fields = {}
+current_key = None
+for line in raw.splitlines():
+    if ":" in line and not line.startswith(" "):
+        k, v = line.split(":", 1)
+        current_key = k.strip().lower()
+        fields[current_key] = v.strip()
+    elif current_key and line.startswith(" "):
+        fields[current_key] += " " + line.strip()
+
+name = fields.get("name", req_name)
+version = fields.get("version", "")
+desc = fields.get("description", "")
+arch = fields.get("architecture", "")
+url = fields.get("url", "")
+licenses = fields.get("licenses", "")
+depends = fields.get("depends on", "")
+inst_size = fields.get("installed size", "")
+
+dsigned_hash = explicit_hash
+if not dsigned_hash and version:
+    patterns = [
+        os.path.join(nlp_cache, f"{name}-{version}-*.pkg.tar.zst.dsigned"),
+        os.path.join(aur_cache, "*", f"{name}-{version}-*.pkg.tar.zst.dsigned"),
+    ]
+    for pat in patterns:
+        matches = glob.glob(pat)
+        if matches:
+            try:
+                with open(matches[0], "r", encoding="utf-8") as f:
+                    dsigned_hash = f.read().strip().split()[0]
+                break
+            except OSError:
+                pass
+
+pkg_key = f"{name}.package"
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+conn = sqlite3.connect(db_path)
+conn.execute("""
+    INSERT INTO packages (
+        pkg_key, name, backend, version, description, architecture,
+        url, licenses, depends_on, installed_size, dsigned_sha256,
+        status, last_updated
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(pkg_key) DO UPDATE SET
+        backend=excluded.backend,
+        version=excluded.version,
+        description=excluded.description,
+        architecture=excluded.architecture,
+        url=excluded.url,
+        licenses=excluded.licenses,
+        depends_on=excluded.depends_on,
+        installed_size=excluded.installed_size,
+        dsigned_sha256=COALESCE(NULLIF(excluded.dsigned_sha256, ""), packages.dsigned_sha256),
+        status=excluded.status,
+        last_updated=excluded.last_updated
+""", (pkg_key, name, backend, version, desc, arch, url, licenses, depends, inst_size, dsigned_hash, status, now))
+conn.commit()
+conn.close()
+' "$BOXFORGE_DB" "$pkg_name" "$backend_type" "$pkg_status" "$explicit_hash" "$NLP_CACHE_DIR" "$AUR_CACHE_DIR" <<<"$raw_info"
+}
+
+db_upsert_generic_pkg() {
+    local pkg_name="$1"
+    local backend_type="$2"
+    local version="$3"
+    local desc="$4"
+    local pkg_status="${5:-installed}"
+
+    init_db
+
+    elevate python3 - "$BOXFORGE_DB" "$pkg_name" "$backend_type" "$version" "$desc" "$pkg_status" <<'PY'
+import sys, sqlite3, datetime
+
+db_path, name, backend, version, desc, status = sys.argv[1:7]
+pkg_key = f"{name}.package"
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+conn = sqlite3.connect(db_path)
+conn.execute("""
+    INSERT INTO packages (
+        pkg_key, name, backend, version, description, status, last_updated
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(pkg_key) DO UPDATE SET
+        backend=excluded.backend,
+        version=excluded.version,
+        description=COALESCE(NULLIF(excluded.description, ''), packages.description),
+        status=excluded.status,
+        last_updated=excluded.last_updated
+""", (pkg_key, name, backend, version, desc, status, now))
+conn.commit()
+conn.close()
+PY
+}
+
+db_mark_removed() {
+    local pkg_name="$1"
+    [ -f "$BOXFORGE_DB" ] || return 0
+    local clean_name="${pkg_name%.package}"
+
+    elevate python3 - "$BOXFORGE_DB" "$clean_name" <<'PY'
+import sys, sqlite3, datetime
+
+db_path, name = sys.argv[1:3]
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+conn = sqlite3.connect(db_path)
+conn.execute("""
+    UPDATE packages
+    SET status = 'removed', last_updated = ?
+    WHERE name = ? OR pkg_key = ?
+""", (now, name, f"{name}.package"))
+conn.commit()
+conn.close()
+PY
+}
+
+db_sync_all_installed() {
+    init_db
+    info "[DB] Synchronizing all currently installed packages into SQLite registry..."
+
+    local all_qi
+    all_qi=$(nlp -Qi 2>/dev/null || true)
+    if [ -n "$all_qi" ]; then
+        elevate python3 -c '
+import sys, sqlite3, datetime, glob, os
+
+db_path, nlp_cache, aur_cache = sys.argv[1:4]
+raw = sys.stdin.read()
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+blocks = raw.strip().split("\n\n")
+conn = sqlite3.connect(db_path)
+count = 0
+
+for block in blocks:
+    fields = {}
+    current_key = None
+    for line in block.splitlines():
+        if ":" in line and not line.startswith(" "):
+            k, v = line.split(":", 1)
+            current_key = k.strip().lower()
+            fields[current_key] = v.strip()
+        elif current_key and line.startswith(" "):
+            fields[current_key] += " " + line.strip()
+    name = fields.get("name")
+    if not name:
+        continue
+    version = fields.get("version", "")
+    desc = fields.get("description", "")
+    arch = fields.get("architecture", "")
+    url = fields.get("url", "")
+    licenses = fields.get("licenses", "")
+    depends = fields.get("depends on", "")
+    inst_size = fields.get("installed size", "")
+
+    dsigned_hash = ""
+    if version:
+        for pat in [
+            os.path.join(nlp_cache, f"{name}-{version}-*.pkg.tar.zst.dsigned"),
+            os.path.join(aur_cache, "*", f"{name}-{version}-*.pkg.tar.zst.dsigned"),
+        ]:
+            matches = glob.glob(pat)
+            if matches:
+                try:
+                    with open(matches[0], "r", encoding="utf-8") as f:
+                        dsigned_hash = f.read().strip().split()[0]
+                    break
+                except OSError:
+                    pass
+
+    pkg_key = f"{name}.package"
+    conn.execute("""
+        INSERT INTO packages (
+            pkg_key, name, backend, version, description, architecture,
+            url, licenses, depends_on, installed_size, dsigned_sha256,
+            status, last_updated
+        ) VALUES (?, ?, "nlp", ?, ?, ?, ?, ?, ?, ?, ?, "installed", ?)
+        ON CONFLICT(pkg_key) DO UPDATE SET
+            version=excluded.version,
+            description=excluded.description,
+            architecture=excluded.architecture,
+            url=excluded.url,
+            licenses=excluded.licenses,
+            depends_on=excluded.depends_on,
+            installed_size=excluded.installed_size,
+            dsigned_sha256=COALESCE(NULLIF(excluded.dsigned_sha256, ""), packages.dsigned_sha256),
+            status="installed",
+            last_updated=excluded.last_updated
+    """, (pkg_key, name, version, desc, arch, url, licenses, depends, inst_size, dsigned_hash, now))
+    count += 1
+
+conn.commit()
+conn.close()
+print(f"[BoxForge] [DB] Indexed {count} NLP/AUR packages.")
+' "$BOXFORGE_DB" "$NLP_CACHE_DIR" "$AUR_CACHE_DIR" <<<"$all_qi"
+    fi
+
+    # Sync Flatpak if present
+    if command -v flatpak >/dev/null 2>&1; then
+        while IFS=$'\t' read -r app_id ver desc; do
+            [ -n "$app_id" ] && db_upsert_generic_pkg "$app_id" "flatpak" "$ver" "$desc" "installed"
+        done < <(flatpak list --app --columns=application,version,description 2>/dev/null || true)
+    fi
+
+    # Sync Snap if present
+    if command -v snap >/dev/null 2>&1; then
+        while read -r s_name s_ver _rest; do
+            [ -n "$s_name" ] && [ "$s_name" != "Name" ] && db_upsert_generic_pkg "$s_name" "snap" "$s_ver" "Snap package" "installed"
+        done < <(snap list 2>/dev/null || true)
+    fi
+
+    info "[DB] Synchronization complete."
+}
+
+query_pkg_json() {
+    local target="$1"
+    require_sqlite
+
+    if [ ! -f "$BOXFORGE_DB" ]; then
+        error "BoxForge database not found at $BOXFORGE_DB. Run 'boxforge sync-db' or install a package first."
+    fi
+
+    python3 - "$BOXFORGE_DB" "$target" <<'PY'
+import sys, sqlite3, json
+
+db_path, target = sys.argv[1:3]
+clean_name = target[:-8] if target.endswith(".package") else target
+pkg_key = f"{clean_name}.package"
+
+conn = sqlite3.connect(db_path)
+conn.row_factory = sqlite3.Row
+cur = conn.cursor()
+cur.execute("""
+    SELECT * FROM packages
+    WHERE pkg_key = ? OR name = ?
+    LIMIT 1
+""", (pkg_key, clean_name))
+row = cur.fetchone()
+conn.close()
+
+if not row:
+    err_payload = {
+        "error": "Package not found in BoxForge SQLite registry",
+        "query": target
+    }
+    print(json.dumps(err_payload, indent=2))
+    sys.exit(1)
+
+record = dict(row)
+# Convert space-separated depends_on into a clean JSON array
+deps_raw = record.get("depends_on") or ""
+if deps_raw and deps_raw.lower() != "none":
+    record["depends_on"] = deps_raw.split()
+else:
+    record["depends_on"] = []
+
+print(json.dumps(record, indent=2))
+PY
 }
 
 # -----------------------------------------------------------------------------
@@ -152,7 +469,6 @@ prepare_dsigned_cache() {
     info "[.dsigned] Checking $label cache for unsigned packages..."
 
     if [ "$layout" = "nested" ]; then
-        # AUR packages live one directory below the AUR cache root.
         for pkg in "$cache_dir"/*/*.pkg.tar.zst; do
             [ -f "$pkg" ] || continue
             if [ ! -f "${pkg}.dsigned" ]; then
@@ -163,9 +479,6 @@ prepare_dsigned_cache() {
             fi
         done
     else
-        # NLP/pacman packages are stored directly in the cache root.
-        # Do NOT use recursive find here: pacman may leave private temporary
-        # download directories in the cache, which are not readable by users.
         for pkg in "$cache_dir"/*.pkg.tar.zst; do
             [ -f "$pkg" ] || continue
             if [ ! -f "${pkg}.dsigned" ]; then
@@ -258,12 +571,14 @@ update_all() {
         info "[UNIFIED UPDATE] Skipping Snap (not installed)."
     fi
     
+    db_sync_all_installed
     clean_dsigned_cache
     info "[UNIFIED UPDATE] Unified update completed."
 }
 
 show_help() {
 cat <<EOF
+
 $BOXFORGE_NAME - NLP / AUR / Flatpak / Snap package utility
 
 Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS
@@ -281,6 +596,8 @@ Prompts:
   search-local <query>    Search installed NLP packages
   list                    List installed NLP packages
   info [pkg]              Show NLP package info
+  query <query>           Query BoxForge SQLite database (JSON output)
+  sync-db                 Sync all installed packages into BoxForge SQLite database
 
   sign <file>             Generate a .dsigned SHA-256 signature for a package
   verify <file>           Verify a package against its .dsigned file
@@ -337,6 +654,8 @@ case "$1" in
         info "Installing verified package $2..."
         nlp -S "$2" --noconfirm
 
+        db_upsert_nlp_pkg "$2" "nlp" "installed"
+
         info $'[NLP]  [+][\e[1;37;41mrsync-ng\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
         "$HOME/.sync-nlp-cache.hash"
         ;;
@@ -346,10 +665,16 @@ case "$1" in
         [ ! -f "$2" ] && error "Package file '$2' not found."
         verify_dsigned "$2"
 
+        local_hash=$(awk '{print $1}' "${2}.dsigned" | head -n 1)
+        pkg_base=$(basename "$2" | sed -E 's/-[0-9].*\.pkg\.tar\.zst$//')
+
         info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
         info "Installing verified package $2..."
         mask_rebuild_detector
         nlp -U "$2"
+
+        db_upsert_nlp_pkg "$pkg_base" "local" "installed" "$local_hash"
+
         info $'[NLP]  [+][\e[1;37;41mrsync-ng\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
         $HOME/.sync-nlp-cache.hash
         ;;
@@ -359,6 +684,7 @@ case "$1" in
         info "Removing $2..."
         mask_rebuild_detector
         nlp -Rns "$2"
+        db_mark_removed "$2"
         ;;
 
     update)
@@ -375,6 +701,7 @@ case "$1" in
         info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
         info "Installing verified updates..."
         nlp -Su --noconfirm
+        db_sync_all_installed
         info $'[NLP]  [+][\e[1;37;41mrsync-ng\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
         "$HOME/.sync-nlp-cache.hash"
         clean_dsigned_cache
@@ -407,6 +734,17 @@ case "$1" in
         fi
         ;;
 
+    query)
+        [ -z "${2:-}" ] && error "Specify a package to query (e.g., boxforge query foobar.package)."
+        query_pkg_json "$2"
+        ;;
+
+    sync-db)
+        info "Requesting elevated privileges..."
+        elevate true
+        db_sync_all_installed
+        ;;
+
     sign)
         [ -z "${2:-}" ] && error "Specify a package file to sign."
         sign_dsigned "$2"
@@ -437,6 +775,8 @@ case "$1" in
         info "[AUR] Installing verified package $2..."
         nlp-aur-bin -S "$2" --noconfirm
 
+        db_upsert_nlp_pkg "$2" "aur" "installed"
+
         info $'[NLP]  [+][\e[1;37;41mrsync-ng\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
         "$HOME/.sync-nlp-cache.hash"
         ;;
@@ -457,6 +797,7 @@ case "$1" in
         info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
         info "[AUR] Installing system updates..."
         nlp-aur-bin -Sua --noconfirm
+        db_sync_all_installed
         info "[AUR] Update completed."
         info $'[NLP]  [+][\e[1;37;41mrsync-ng\e[0m] Executing NLP cache sync. This might take a moment, please be patient...'
         "$HOME/.sync-nlp-cache.hash"
@@ -473,6 +814,8 @@ case "$1" in
         [ -z "${2:-}" ] && error "Specify a Flatpak package to install."
         info "[FLATPAK] Installing $2..."
         flatpak install -y "$2"
+        fp_ver=$(flatpak info "$2" 2>/dev/null | awk -F': ' '/Version:/{print $2; exit}')
+        db_upsert_generic_pkg "$2" "flatpak" "${fp_ver:-latest}" "Flatpak application" "installed"
         info "[FLATPAK] Installation of $2 completed."
         ;;
 
@@ -480,12 +823,14 @@ case "$1" in
         [ -z "${2:-}" ] && error "Specify a Flatpak package to remove."
         info "[FLATPAK] Removing $2..."
         flatpak uninstall -y "$2"
+        db_mark_removed "$2"
         info "[FLATPAK] Removal of $2 completed."
         ;;
 
     update-flatpak)
         info "[FLATPAK] Updating system..."
         flatpak update -y
+        db_sync_all_installed
         info "[FLATPAK] Update completed."
         ;;
 
@@ -511,6 +856,8 @@ case "$1" in
         [ -z "${2:-}" ] && error "Specify a Snap package to install."
         info "[SNAP] Installing $2..."
         elevate snap install "$2"
+        sn_ver=$(snap list "$2" 2>/dev/null | awk 'NR==2{print $2}')
+        db_upsert_generic_pkg "$2" "snap" "${sn_ver:-latest}" "Snap package" "installed"
         info "[SNAP] Installation of $2 completed."
         ;;
 
@@ -519,6 +866,7 @@ case "$1" in
         [ -z "${2:-}" ] && error "Specify a Snap package to remove."
         info "[SNAP] Removing $2..."
         elevate snap remove "$2"
+        db_mark_removed "$2"
         info "[SNAP] Removal of $2 completed."
         ;;
 
@@ -526,6 +874,7 @@ case "$1" in
         require_snap
         info "[SNAP] Updating installed Snap packages..."
         elevate snap refresh
+        db_sync_all_installed
         info "[SNAP] Update completed."
         ;;
 
@@ -551,12 +900,14 @@ case "$1" in
         ;;
 
     version|--version)
+        sayln
         say "$BOXFORGE_NAME - NLP / AUR / Flatpak / Snap package utility"
         say "Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS" 
         say "Backend: $BACKEND, $BACKEND_SUPP"
         sayln
         say "- Zero Trust deployment."
         say "- Support for .dsigned SHA-256 package signing and verification."
+        say "- SQLite package metadata registry with JSON query engine."
         say "- Support for x86_64_v3 and v4 repositories."
         sayln
         say "Licensed under the $LICENSE."
@@ -568,6 +919,6 @@ case "$1" in
         ;;
 
     *)
-        error "Usage: $0 {install|install-local|remove|update|search|search-local|list|info|sign|verify|clean-cache|install-aur|update-aur|search-aur|install-flatpak|remove-flatpak|update-flatpak|search-flatpak|info-flatpak|list-flatpak|install-snap|remove-snap|update-snap|search-snap|info-snap|list-snap|update-all|version|help}"
+        error "Usage: $0 {install|install-local|remove|update|search|search-local|list|info|query|sync-db|sign|verify|clean-cache|install-aur|update-aur|search-aur|install-flatpak|remove-flatpak|update-flatpak|search-flatpak|info-flatpak|list-flatpak|install-snap|remove-snap|update-snap|search-snap|info-snap|list-snap|update-all|version|help}"
         ;;
 esac

@@ -13,20 +13,23 @@
 
 **BoxForge** is a unified package management utility for **GNU Operating System / H-Linux** that 
 provides a consistent command-line interface for managing packages across multiple ecosystems, 
-complete with zero trust local integrity signing and verification.
+complete with zero trust local integrity signing and verification, and SQLite package metadata 
+registry with JSON query engine.
 
 ---
 
 ## Requirements
 
 -   `GNU Operating System / H-Linux`
--   `H-Linux human command layer`
--   `H-Linux env library`
+-   `H-Linux Human Command Layer`
+-   `H-Linux Environment Library`
+-   `Hash`
 -   `NLP`
 -   `nlp-bin`
 -   `nlp-aur-bin`
 -   `sh2c`
 -   `rsync-ng`
+-   `sqlite`
 
 ---
 
@@ -35,8 +38,9 @@ complete with zero trust local integrity signing and verification.
 -   Unified CLI
 -   Native NLP backend (`nlp-bin`)
 -   AUR support (`nlp-aur-bin`)
--   Integrated `.dsigned` SHA-256 package signing + verification architecture
+-   `Zero Trust` integrated `.dsigned` SHA-256 package signing + verification architecture
 -   Local package gatekeeping and installation verification
+-   `SQLite` package metadata registry with `JSON` query engine
 -   `Flatpak` support
 -   `Snap` support
 -   Unified Update tool `update-all` (experimental)
@@ -46,7 +50,7 @@ complete with zero trust local integrity signing and verification.
 ## Getting BoxForge
 
 ```bash
-> gh repo clone https://www.github.com/fpucore/boxforge.git
+> gh repo clone fpucore/boxforge.git
 
 > goto boxforge
 ```
@@ -57,8 +61,6 @@ complete with zero trust local integrity signing and verification.
 > newdir "$HOME/.hwm"
 
 > copy boxforge "$HOME/.hwm/"
-
-> make-executable "$HOME/.hwm/boxforge"
 ```
 
 ### [Step 2] Installation:
@@ -71,12 +73,14 @@ complete with zero trust local integrity signing and verification.
 
 ```bash
 > boxforge --version
+
 BoxForge - NLP / AUR / Flatpak / Snap package utility
-Version: 4.10.0 - Build 1 stable
+Version: 4.11.0 - Build 3 unstable
 Backend: /usr/bin/nlp-bin, /usr/bin/nlp-aur-bin
 
 - Zero Trust deployment.
 - Support for .dsigned SHA-256 package signing and verification.
+- SQLite package metadata registry with JSON query engine.
 - Support for x86_64_v3 and v4 repositories.
 
 Licensed under the MIT License.
@@ -100,6 +104,8 @@ Prompts:
   search-local <query>    Search installed NLP packages
   list                    List installed NLP packages
   info [pkg]              Show NLP package info
+  query <query>           Query BoxForge SQLite database (JSON output)
+  sync-db                 Sync all installed packages into BoxForge SQLite database
 
   sign <file>             Generate a .dsigned SHA-256 signature for a package
   verify <file>           Verify a package against its .dsigned file
@@ -141,7 +147,7 @@ Prompts:
 ## Considered or Planned Features
 
 -   Unified search
--   Backend detection
+-   Backend detection *(partially implemented)*
 -   Modular function
 -   BXF package archive support
 -   Localized compression transition
