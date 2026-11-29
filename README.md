@@ -50,7 +50,7 @@ registry with JSON query engine.
 ## Getting BoxForge
 
 ```bash
-> gh repo clone fpucore/boxforge.git
+> gh repo clone fpucore/boxforge
 
 > goto boxforge
 ```
@@ -58,15 +58,15 @@ registry with JSON query engine.
 ### [Step 1] Staging:
 
 ```bash
-> newdir "$HOME/.hwm"
+> newdir $HOME/.hwm
 
-> copy boxforge "$HOME/.hwm/"
+> copy boxforge $HOME/.hwm/
 ```
 
 ### [Step 2] Installation:
 
 ```bash
-> elevate ln -s "$HOME/.hwm/boxforge" /usr/bin/boxforge
+> elevate ln -s $HOME/.hwm/boxforge /usr/bin/boxforge
 ```
 
 ### [Step 3] Verification:
@@ -157,7 +157,9 @@ Prompts:
 
 ## License
 
-This project is licensed under the **MIT License**. See the `LICENSE` file for details.
+This project is licensed under the **MIT License**.
+
+See the `LICENSE` file for details.
 
 ---
 
