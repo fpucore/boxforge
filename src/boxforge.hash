@@ -17,17 +17,17 @@ fi
 #                                                                              #
 # Project: GNU Operating System / H-Linux                                      #
 # Component: BoxForge                                                          #
-# Version: 4.11.0                                                              #
+# Version: 4.12.0                                                              #
 ################################################################################
 
 # BoxForge - NLP / AUR / Flatpak / Snap package utility
-# Version 4.11.0
+# Version 4.12.0
 
 set -eu
 
 BOXFORGE_NAME="BoxForge"
-BOXFORGE_VERSION="4.11.0"
-BUILD_ID="3"
+BOXFORGE_VERSION="4.12.0"
+BUILD_ID="1"
 STATUS="unstable"
 PREFIX="/usr/bin"
 BACKEND="$PREFIX/nlp-bin"
@@ -37,6 +37,7 @@ AUR_CACHE_DIR="$HOME/.cache/yay"
 BOXFORGE_DB_DIR="/var/lib/boxforge"
 BOXFORGE_DB="$BOXFORGE_DB_DIR/packages.db"
 LICENSE="MIT License"
+CPU_JOBS="${BOXFORGE_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 error() {
     echo "[$BOXFORGE_NAME] Error: $*" >&2
@@ -153,12 +154,12 @@ if not dsigned_hash and version:
                     dsigned_hash = f.read().strip().split()[0]
                 break
             except OSError:
-                pass
+                p[StringFilter]
 
 pkg_key = f"{name}.package"
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-conn = sqlite3.connect(db_path)
+conn = sqlite3.connect(db_path, timeout=30.0)
 conn.execute("""
     INSERT INTO packages (
         pkg_key, name, backend, version, description, architecture,
@@ -199,7 +200,7 @@ db_path, name, backend, version, desc, status = sys.argv[1:7]
 pkg_key = f"{name}.package"
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-conn = sqlite3.connect(db_path)
+conn = sqlite3.connect(db_path, timeout=30.0)
 conn.execute("""
     INSERT INTO packages (
         pkg_key, name, backend, version, description, status, last_updated
@@ -226,7 +227,7 @@ import sys, sqlite3, datetime
 
 db_path, name = sys.argv[1:3]
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-conn = sqlite3.connect(db_path)
+conn = sqlite3.connect(db_path, timeout=30.0)
 conn.execute("""
     UPDATE packages
     SET status = 'removed', last_updated = ?
@@ -241,6 +242,28 @@ db_sync_all_installed() {
     init_db
     info "[DB] Synchronizing all currently installed packages into SQLite registry..."
 
+    local bg_pids=()
+
+    # Sync Flatpak in parallel if present
+    if command -v flatpak >/dev/null 2>&1; then
+        (
+            while IFS=$'\t' read -r app_id ver desc; do
+                [ -n "$app_id" ] && db_upsert_generic_pkg "$app_id" "flatpak" "$ver" "$desc" "installed"
+            done < <(flatpak list --app --columns=application,version,description 2>/dev/null || true)
+        ) &
+        bg_pids+=($!)
+    fi
+
+    # Sync Snap in parallel if present
+    if command -v snap >/dev/null 2>&1; then
+        (
+            while read -r s_name s_ver _rest; do
+                [ -n "$s_name" ] && [ "$s_name" != "Name" ] && db_upsert_generic_pkg "$s_name" "snap" "$s_ver" "Snap package" "installed"
+            done < <(snap list 2>/dev/null || true)
+        ) &
+        bg_pids+=($!)
+    fi
+
     local all_qi
     all_qi=$(nlp -Qi 2>/dev/null || true)
     if [ -n "$all_qi" ]; then
@@ -252,7 +275,7 @@ raw = sys.stdin.read()
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 blocks = raw.strip().split("\n\n")
-conn = sqlite3.connect(db_path)
+conn = sqlite3.connect(db_path, timeout=30.0)
 count = 0
 
 for block in blocks:
@@ -289,7 +312,7 @@ for block in blocks:
                         dsigned_hash = f.read().strip().split()[0]
                     break
                 except OSError:
-                    pass
+                    p[StringFilter]
 
     pkg_key = f"{name}.package"
     conn.execute("""
@@ -318,19 +341,9 @@ print(f"[BoxForge] [DB] Indexed {count} NLP/AUR packages.")
 ' "$BOXFORGE_DB" "$NLP_CACHE_DIR" "$AUR_CACHE_DIR" <<<"$all_qi"
     fi
 
-    # Sync Flatpak if present
-    if command -v flatpak >/dev/null 2>&1; then
-        while IFS=$'\t' read -r app_id ver desc; do
-            [ -n "$app_id" ] && db_upsert_generic_pkg "$app_id" "flatpak" "$ver" "$desc" "installed"
-        done < <(flatpak list --app --columns=application,version,description 2>/dev/null || true)
-    fi
-
-    # Sync Snap if present
-    if command -v snap >/dev/null 2>&1; then
-        while read -r s_name s_ver _rest; do
-            [ -n "$s_name" ] && [ "$s_name" != "Name" ] && db_upsert_generic_pkg "$s_name" "snap" "$s_ver" "Snap package" "installed"
-        done < <(snap list 2>/dev/null || true)
-    fi
+    for pid in "${bg_pids[@]}"; do
+        wait "$pid"
+    done
 
     info "[DB] Synchronization complete."
 }
@@ -350,7 +363,7 @@ db_path, target = sys.argv[1:3]
 clean_name = target[:-8] if target.endswith(".package") else target
 pkg_key = f"{clean_name}.package"
 
-conn = sqlite3.connect(db_path)
+conn = sqlite3.connect(db_path, timeout=30.0)
 conn.row_factory = sqlite3.Row
 cur = conn.cursor()
 cur.execute("""
@@ -433,29 +446,23 @@ sign_dsigned() {
 }
 
 clean_dsigned_cache() {
-    info "[.dsigned] Cleaning orphaned signature files from cache directories..."
-    local cache_dir="$NLP_CACHE_DIR"
-    if [ -d "$cache_dir" ]; then
-        for sig in "$cache_dir"/*.dsigned; do
-            [ -e "$sig" ] || continue
-            local pkg="${sig%.dsigned}"
-            if [ ! -f "$pkg" ]; then
-                elevate rm -f -- "$sig"
-                info "[.dsigned] Removed orphaned signature: $(basename "$sig")"
-            fi
-        done
+    info "[.dsigned] Cleaning orphaned signature files across $CPU_JOBS CPU threads..."
+    local dirs=()
+    [ -d "$NLP_CACHE_DIR" ] && dirs+=("$NLP_CACHE_DIR")
+    [ -d "$AUR_CACHE_DIR" ] && dirs+=("$AUR_CACHE_DIR")
+
+    if [ "${#dirs[@]}" -gt 0 ]; then
+        find "${dirs[@]}" -maxdepth 2 -type f -name '*.dsigned' -print0 | \
+            xargs -0 -r -n 1 -P "$CPU_JOBS" bash -c '
+                sig="$1"
+                pkg="${sig%.dsigned}"
+                if [ ! -f "$pkg" ]; then
+                    elevate rm -f -- "$sig"
+                    echo "[BoxForge] [.dsigned] Removed orphaned signature: $(basename "$sig")"
+                fi
+            ' _
     fi
-    local aur_cache_dir="$AUR_CACHE_DIR"
-    if [ -d "$aur_cache_dir" ]; then
-        for sig in "$aur_cache_dir"/*/*.dsigned; do
-            [ -e "$sig" ] || continue
-            local pkg="${sig%.dsigned}"
-            if [ ! -f "$pkg" ]; then
-                elevate rm -f -- "$sig"
-                info "[.dsigned] Removed orphaned AUR signature: $(basename "$sig")"
-            fi
-        done
-    fi
+
     info "[.dsigned] Cache cleanup complete."
 }
 
@@ -501,32 +508,46 @@ process_dsigned_cache() {
     local cache_dir="$1"
     local label="${2:-NLP}"
     local layout="${3:-flat}"
-    local found=0
     [ -d "$cache_dir" ] || return 0
-    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
-    info "[.dsigned] Signing and verifying $label packages..."
 
+    info $' [+]Implementing [\e[1;30;47mZero Trust\e[0m]'
+    info "[.dsigned] Signing and verifying $label packages across $CPU_JOBS CPU threads..."
+
+    local pkgs=()
     if [ "$layout" = "nested" ]; then
         for pkg in "$cache_dir"/*/*.pkg.tar.zst; do
-            [ -f "$pkg" ] || continue
-            found=1
-            [ -f "${pkg}.dsigned" ] || sign_dsigned "$pkg" "quiet"
-            verify_dsigned "$pkg" "quiet"
+            [ -f "$pkg" ] && pkgs+=("$pkg")
         done
     else
         for pkg in "$cache_dir"/*.pkg.tar.zst; do
-            [ -f "$pkg" ] || continue
-            found=1
-            [ -f "${pkg}.dsigned" ] || sign_dsigned "$pkg" "quiet"
-            verify_dsigned "$pkg" "quiet"
+            [ -f "$pkg" ] && pkgs+=("$pkg")
         done
     fi
 
-    if [ "$found" -eq 0 ]; then
+    if [ "${#pkgs[@]}" -eq 0 ]; then
         info "[.dsigned] No $label packages found in cache."
-    else
-        info "[.dsigned] All $label cache packages verified successfully."
+        return 0
     fi
+
+    local pids=()
+    for pkg in "${pkgs[@]}"; do
+        (
+            [ -f "${pkg}.dsigned" ] || sign_dsigned "$pkg" "quiet"
+            verify_dsigned "$pkg" "quiet"
+        ) &
+        pids+=($!)
+
+        if [ "${#pids[@]}" -ge "$CPU_JOBS" ]; then
+            wait "${pids[0]}"
+            pids=("${pids[@]:1}")
+        fi
+    done
+
+    for pid in "${pids[@]}"; do
+        wait "$pid"
+    done
+
+    info "[.dsigned] All $label cache packages (${#pkgs[@]}) verified successfully."
 }
 
 # -----------------------------------------------------------------------------
@@ -585,7 +606,10 @@ Version: $BOXFORGE_VERSION - Build $BUILD_ID $STATUS
 Backend: $BACKEND
 
 Usage:
-  boxforge <prompt> [pkg]
+  boxforge [-j|--jobs <N>] <prompt> [pkg]
+
+Options:
+  -j, --jobs <N>          Number of parallel CPU worker threads (default: $CPU_JOBS)
 
 Prompts:
   install [pkg]           Install NLP package
@@ -634,6 +658,21 @@ Prompts:
   ---
 EOF
 }
+
+while [[ "${1:-}" == "-j" || "${1:-}" == "--jobs" || "${1:-}" == --jobs=* ]]; do
+    if [[ "$1" == --jobs=* ]]; then
+        job_val="${1#--jobs=}"
+        shift 1
+    else
+        [ -z "${2:-}" ] && error "Option $1 requires a positive integer thread count."
+        job_val="$2"
+        shift 2
+    fi
+    if ! [[ "$job_val" =~ ^[1-9][0-9]*$ ]]; then
+        error "Invalid job count '$job_val': must be a positive integer."
+    fi
+    CPU_JOBS="$job_val"
+done
 
 [ $# -eq 0 ] && show_help && exit 0
 
@@ -919,6 +958,6 @@ case "$1" in
         ;;
 
     *)
-        error "Usage: $0 {install|install-local|remove|update|search|search-local|list|info|query|sync-db|sign|verify|clean-cache|install-aur|update-aur|search-aur|install-flatpak|remove-flatpak|update-flatpak|search-flatpak|info-flatpak|list-flatpak|install-snap|remove-snap|update-snap|search-snap|info-snap|list-snap|update-all|version|help}"
+        error "Usage: $0 [-j|--jobs <N>] {install|install-local|remove|update|search|search-local|list|info|query|sync-db|sign|verify|clean-cache|install-aur|update-aur|search-aur|install-flatpak|remove-flatpak|update-flatpak|search-flatpak|info-flatpak|list-flatpak|install-snap|remove-snap|update-snap|search-snap|info-snap|list-snap|update-all|version|help}"
         ;;
 esac
